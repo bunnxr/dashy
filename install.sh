@@ -5,8 +5,8 @@
 # Takes it away again, but keeps the settings and the history:
 #   curl -fsSL https://raw.githubusercontent.com/bunnxr/dashy/main/install.sh | sh -s uninstall
 #
-# Everything is in the home folder of whoever runs this, in ~/dashy: settings.env, dashy.db (the history), app/, and node/ if the
-# system has no recent Node. Outside it there is only /etc/systemd/system/dashy.service, Claude Code in ~/.local with a line in ~/.bashrc, curl if it was
+# Everything is in the home folder of whoever runs this, in ~/dashy: settings.env, dashy.db (the history), app/, claude/ (Claude Code
+# with its login), and node/ if the system has no recent Node. Outside it there is only /etc/systemd/system/dashy.service, curl if it was
 # missing, and on Proxmox a user that can only look and /etc/claude-code, which keeps Claude from doing anything on that machine.
 # Nothing is upgraded.
 #
@@ -66,25 +66,41 @@ get_node() {
   recent "$node" || die "Node does not run here."
 }
 
+# Claude Code is only for Dashy, so all of it is in ~/dashy/claude, its login too: that folder is its home. A claude somewhere else
+# on this machine is neither used nor changed.
+as_claude() { as_user env HOME="$dir/claude" "$@"; }
+
 # One that is there but does not run, after a download that broke off, counts as missing.
-runs() { as_user "$1" --version </dev/null >/dev/null 2>&1; }
 find_claude() {
-  claude=$home/.local/bin/claude
-  if runs "$claude"; then return 0; fi
-  claude=$(command -v claude || true)
-  # Not one in the home folder of somebody else: Dashy may be root, and that person could change it.
-  case $claude in "$home"/*|/usr/*|/opt/*) runs "$claude" || claude= ;; *) claude= ;; esac
+  claude=$dir/claude/.local/bin/claude
+  as_claude "$claude" --version </dev/null >/dev/null 2>&1 || claude=
 }
 get_claude() {
+  as_user mkdir -p "$dir/claude"
+  find_claude
+  if [ -n "$claude" ]; then
+    # It does not update itself, as nobody opens it.
+    if [ -n "$(find -L "$claude" -mtime +30)" ]; then say "Updating Claude Code..."; as_claude "$claude" update </dev/null >/dev/null 2>&1 || true; find_claude; fi
+    [ -z "$claude" ] || return 0
+  fi
+  say "Installing Claude Code in $dir/claude..."
+  as_claude bash -c 'set -o pipefail; cd; curl -fsSL https://claude.ai/install.sh | CLAUDE_INSTALL_ALLOW_SUDO=1 bash' </dev/null >"$temp/claude.log" 2>&1 || true
   find_claude
   [ -z "$claude" ] || return 0
-  say "Installing Claude Code..."
-  as_user bash -c 'set -o pipefail; cd; curl -fsSL https://claude.ai/install.sh | CLAUDE_INSTALL_ALLOW_SUDO=1 bash' </dev/null || true
-  find_claude
-  [ -z "$claude" ] || return 0
+  cat "$temp/claude.log"
   say "That did not work. Trying it without its own installer..."
   copy_claude || say "Claude Code could not be downloaded."
   find_claude
+}
+
+# Earlier versions had it in the home folder. Its login comes along, but only on a Proxmox host: elsewhere somebody may be using that
+# one, and two programs with the same login can log each other out.
+old_claude() { [ -d /etc/pve ] && [ -e "$home/.local/bin/claude" ]; }
+move_login() {
+  old_claude && [ -f "$home/.claude/.credentials.json" ] && [ ! -e "$dir/claude/.claude/.credentials.json" ] || return 0
+  as_user mkdir -p "$dir/claude/.claude"
+  as_user cp -p "$home/.claude/.credentials.json" "$dir/claude/.claude/"
+  if [ -f "$home/.claude.json" ]; then as_user cp -p "$home/.claude.json" "$dir/claude/"; fi
 }
 
 # The same program from the same place, only put there by hand: its own installer needs a lot of free memory.
@@ -97,22 +113,13 @@ copy_claude() {
   # Not in /tmp: that may be in memory.
   as_user curl -fsSL "$from/$version/linux-$kind/claude" -o "$dir/claude.new" &&
     printf '%s  %s\n' "$sum" "$dir/claude.new" | as_user sha256sum -c - >/dev/null &&
-    as_user chmod 755 "$dir/claude.new" && as_user mkdir -p "$home/.local/bin" && as_user mv -f "$dir/claude.new" "$home/.local/bin/claude" && return 0
+    as_user chmod 755 "$dir/claude.new" && as_user mkdir -p "$dir/claude/.local/bin" && as_user mv -f "$dir/claude.new" "$dir/claude/.local/bin/claude" && return 0
   as_user rm -f "$dir/claude.new"
   return 1
 }
 
-# So that typing "claude" works: a new shell does not look in ~/.local/bin by itself.
-claude_in_path() {
-  [ "$claude" = "$home/.local/bin/claude" ] || return 0
-  if ! as_user grep -qs '\.local/bin' "$home/.bashrc"; then
-    printf '\n# Claude Code\nexport PATH="$HOME/.local/bin:$PATH"\n' | as_user tee -a "$home/.bashrc" >/dev/null
-    new_path=1
-  fi
-}
-
-# Asks what Dashy asks, and finds Claude Code the way the service does. That is Claude Code's own command and uses nothing of the plan.
-shows_limits() { (cd /tmp && as_user env -i HOME="$home" PATH="$service_path" claude -p /usage --output-format json --no-session-persistence --model haiku </dev/null 2>/dev/null) | grep -q '% used'; }
+# Asks what Dashy asks. That is Claude Code's own command and uses nothing of the plan.
+shows_limits() { (cd /tmp && as_claude "$claude" -p /usage --output-format json --no-session-persistence --model haiku </dev/null 2>/dev/null) | grep -q '% used'; }
 
 # Dashy already runs by now, so stopping here with Ctrl+C breaks nothing. This script itself comes in through the pipe, so the
 # keyboard has to be asked for by name.
@@ -123,15 +130,19 @@ login_claude() {
     say "Everything else works. Run this again to try again."
     return 0
   fi
-  if ! as_user "$claude" auth status </dev/null >/dev/null 2>&1; then
+  if ! as_claude "$claude" auth status </dev/null >/dev/null 2>&1; then
     say ""
-    if ! (: </dev/tty) 2>/dev/null; then say "One thing left, for the Claude limits: log in to Claude, as $user:  $claude auth login"; return 0; fi
+    if ! (: </dev/tty) 2>/dev/null; then say "One thing left, for the Claude limits: run this again in a terminal, to log in to Claude."; return 0; fi
     say "One thing left, for the Claude limits: log in to Claude. Open the link on any device. Ctrl+C skips it."
-    as_user "$claude" auth login </dev/tty >/dev/tty 2>&1 || true
-    if ! as_user "$claude" auth status </dev/null >/dev/null 2>&1; then say "Not logged in. Everything else works. To try again, run this again."; return 0; fi
+    as_claude "$claude" auth login </dev/tty >/dev/tty 2>&1 || true
+    if ! as_claude "$claude" auth status </dev/null >/dev/null 2>&1; then say "Not logged in. Everything else works. To try again, run this again."; return 0; fi
   fi
-  if shows_limits; then say "Claude:    logged in, and the limits work"
-  else say "Claude:    logged in, but it shows no limits yet. To see why, as $user:  $claude -p /usage"; fi
+  if ! shows_limits; then say "Claude:    logged in, but it shows no limits yet. To see why:  HOME=$dir/claude $claude -p /usage"; return 0; fi
+  say "Claude:    logged in, and the limits work. All of it is in $dir/claude"
+  if old_claude; then
+    say "           The old one in $home is not used any more. To remove it, with its login, settings and chats:"
+    say "           rm -rf $home/.local/bin/claude $home/.local/share/claude $home/.claude $home/.claude.json"
+  fi
 }
 
 # On a Proxmox host Claude Code is only there for its /usage, so all its tools are switched off, for every user. Only root can
@@ -177,14 +188,7 @@ connect_proxmox() {
   set_setting PROXMOX_SELF_SIGNED 1
 }
 
-# Where the service looks for programs. Claude Code may be in a folder that only the owner's own shell knows, such as npm's.
-find_path() {
-  service_path=$home/.local/bin:/usr/local/bin:/usr/bin:/bin
-  case $claude in /*) service_path=${claude%/*}:$service_path ;; esac
-}
-
 make_service() {
-  find_path
   # Some containers do not allow these. On a real machine they keep Dashy away from the system's own files.
   limits=
   if ! systemd-detect-virt -cq; then
@@ -206,7 +210,9 @@ User=$user
 WorkingDirectory=$dir
 Environment=DASHY_DATA=$dir
 Environment=HOME=$home
-Environment=PATH=$service_path
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=CLAUDE_BIN=$dir/claude/.local/bin/claude
+Environment=CLAUDE_HOME=$dir/claude
 ExecStart=$node --disable-warning=ExperimentalWarning $dir/app/server/main.js
 Restart=always
 RestartSec=3
@@ -237,12 +243,10 @@ prepare() {
   fi
   home=$(getent passwd "$user" | cut -d: -f6)
   [ -d "$home" ] || die "$user has no home folder."
-  # These can point somewhere else: after "su", or for a second name of root (user id 0) with a home of its own. Claude Code would
-  # then be installed and logged in over there, and the service would not find it.
+  # These can point somewhere else: after "su", or for a second name of root (user id 0) with a home of its own.
   export HOME="$home"
   unset CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   dir=$home/dashy
-  new_path=
   command -v systemctl >/dev/null || die "This needs a Linux with systemd."
   cd /
 }
@@ -268,7 +272,7 @@ install() {
   connect_proxmox
   lock_claude
   get_claude
-  claude_in_path
+  move_login
   if [ -n "$claude" ]; then set_setting CLAUDE_USAGE 1; fi
   make_service
 
@@ -298,7 +302,6 @@ install() {
   if [ -n "$(setting PLEX_WEBHOOK)" ]; then say "Plex:      webhook https://<your tunnel address>/plex/$(setting PLEX_WEBHOOK)"; fi
   say "Log:       journalctl -u dashy -f"
   login_claude
-  if [ -n "$new_path" ]; then say ""; say "The command \"claude\" works in a new terminal, or here after:  source ~/.bashrc"; fi
 }
 
 uninstall() {
@@ -306,13 +309,13 @@ uninstall() {
   as_root systemctl disable --now dashy >/dev/null 2>&1 || true
   as_root rm -f /etc/systemd/system/dashy.service
   as_root systemctl daemon-reload
-  as_user rm -rf "$dir/app" "$dir/app.old" "$dir/app.new" "$dir/node"
+  as_user rm -rf "$dir/app" "$dir/app.old" "$dir/app.new" "$dir/node" "$dir/claude" "$dir/claude.new"
   if [ -d /etc/pve ] && command -v pveum >/dev/null; then
     as_root pveum user delete dashy@pve >/dev/null 2>&1 || true
     # that token is gone now; a new install makes a new one
     if [ -f "$dir/settings.env" ]; then as_user sed -i 's/^PROXMOX_TOKEN=dashy@pve!.*/# PROXMOX_TOKEN=/' "$dir/settings.env"; fi
   fi
-  say "Dashy is gone. Your settings and history are still in $dir, and Claude Code is still installed."
+  say "Dashy is gone. Your settings and history are still in $dir."
   if [ -f /etc/claude-code/managed-settings.d/50-dashy.json ]; then say "Claude Code may still do nothing here. To allow it again: rm /etc/claude-code/managed-settings.d/50-dashy.json"; fi
 }
 

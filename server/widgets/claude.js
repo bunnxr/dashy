@@ -1,9 +1,10 @@
-// Claude plan limits, from Claude Code on this computer. It has to be installed and logged in for the user that runs Dashy.
+// Claude plan limits, from Claude Code. Installed, that is a copy only for Dashy: CLAUDE_BIN is the program, CLAUDE_HOME the folder with
+// its login. Without those it is the one of the user that runs Dashy.
 import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
 import { NeedsSetup } from '../fetching.js';
-export const every = 60;
+export const every = 120;
 export const always = 300;
 export const home = true;
 
@@ -15,7 +16,7 @@ export async function load({ env }) {
   if (env.CLAUDE_USAGE !== '1') throw new NeedsSetup('CLAUDE_USAGE=1, on a computer where Claude Code is logged in');
   if (off) throw new Error(off);
   const { stdout } = await run(env.CLAUDE_BIN || 'claude', ['-p', '/usage', '--output-format', 'json', '--no-session-persistence', '--model', 'haiku'],
-    { env, cwd: os.tmpdir(), timeout: 45e3, windowsHide: true }).catch((error) => {
+    { env: env.CLAUDE_HOME ? { ...env, HOME: env.CLAUDE_HOME } : env, cwd: os.tmpdir(), timeout: 45e3, windowsHide: true }).catch((error) => {
     throw new Error(error.code === 'ENOENT' ? 'Claude Code is not installed here' : error.killed ? 'Claude Code did not answer in time' : 'Claude Code could not show the limits. Is it logged in?');
   });
   const answer = JSON.parse(stdout);
