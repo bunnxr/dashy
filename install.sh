@@ -237,7 +237,8 @@ prepare() {
   fi
   home=$(getent passwd "$user" | cut -d: -f6)
   [ -d "$home" ] || die "$user has no home folder."
-  # After "su" or "sudo", these can still be those of another user. Claude Code would then be installed and logged in over there.
+  # These can point somewhere else: after "su", or for a second name of root (user id 0) with a home of its own. Claude Code would
+  # then be installed and logged in over there, and the service would not find it.
   export HOME="$home"
   unset CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   dir=$home/dashy
