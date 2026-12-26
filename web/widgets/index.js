@@ -8,9 +8,11 @@ import * as docker from './docker.js';
 import * as graph from './graph.js';
 import * as hackernews from './hackernews.js';
 import * as lemmy from './lemmy.js';
+import * as network from './network.js';
 import * as news from './news.js';
 import * as plex from './plex.js';
 import * as server from './server.js';
+import * as tailscale from './tailscale.js';
 import * as videos from './videos.js';
 
-export const widgets = { bookmarks, calendar, claude, cloudflare, docker, graph, hackernews, lemmy, news, plex, server, videos };
+export const widgets = { bookmarks, calendar, claude, cloudflare, docker, graph, hackernews, lemmy, network, news, plex, server, tailscale, videos };

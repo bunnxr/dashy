@@ -4,6 +4,8 @@ import { sources } from './widgets/index.js';
 import { NeedsSetup } from './fetching.js';
 import { demo } from './demo.js';
 
+const MOVES = ['network', 'plex']; // sample data that is sent again and again, because it moves
+
 const RETRY = 60; // seconds before asking a failed outside source again. Sources at home are asked again after 10.
 
 export function createLive({ layout, tools, history }) {
@@ -54,7 +56,7 @@ export function createLive({ layout, tools, history }) {
   function due(key, watched) {
     const entry = entries.get(key);
     const { always, home } = kindOf(key);
-    let wait = watched ? everyOf(key) : always;
+    let wait = watched ? everyOf(key) : typeof always === 'function' ? always(tools.env) : always;
     if (!wait) return false;
     if (entry?.error) wait = Math.max(wait, home ? 10 : RETRY);
     if (entry?.needs) wait = 60;
@@ -78,7 +80,12 @@ export function createLive({ layout, tools, history }) {
       for (const key of keys) {
         const { widget, range } = layout.find(key);
         const made = sample && demo(widget, range);
-        if (made) { keys.delete(key); send(response, line(key, { at: Date.now(), data: made, sample: true })); }
+        if (made) {
+          keys.delete(key);
+          const say = (data) => send(response, line(key, { at: Date.now(), data, sample: true }));
+          say(made);
+          if (MOVES.includes(widget.type)) { const timer = setInterval(() => say(demo(widget, range)), 2500); response.on('close', () => clearInterval(timer)); }
+        }
         else if (entries.has(key)) send(response, line(key, entries.get(key)));
       }
       watchers.set(response, keys);

@@ -3,7 +3,7 @@ import { sources } from './widgets/index.js';
 import { RANGES } from './history.js';
 
 // Options that only change how a widget looks. Two widgets that differ only in these share one copy of the data.
-const LOOKS = new Set(['type', 'title', 'limit', 'view', 'unit']);
+const LOOKS = new Set(['type', 'title', 'limit', 'view', 'unit', 'opens']);
 
 function hash(text) {
   let h = 5381;
@@ -25,7 +25,7 @@ export function createLayout(config) {
     if (w.type === 'group') return { type: 'group', widgets: w.widgets.map(forPage) };
     const key = keyOf(w);
     // The page gets no feed addresses, just what to draw.
-    return key ? { type: w.type, title: w.title, limit: w.limit, view: w.view, unit: w.unit, key, ranged: sources[w.type].ranged } : w;
+    return key ? { type: w.type, title: w.title, limit: w.limit, view: w.view, unit: w.unit, opens: w.opens, key, ranged: sources[w.type].ranged } : w;
   };
   return {
     keys: [...byKey].filter(([, w]) => !sources[w.type].ranged).map(([key]) => key),

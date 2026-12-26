@@ -3,7 +3,10 @@ import { html } from './html.js';
 import { ago, tick } from './format.js';
 import { widgets } from './widgets/index.js';
 import { patch } from './patch.js';
+import { moves } from './move.js';
 import { point } from './chart.js';
+import { press } from './acts.js';
+import { openWindow, redrawWindow } from './window.js';
 import './skull.js';
 
 const layout = JSON.parse(document.getElementById('layout').textContent);
@@ -29,6 +32,7 @@ const pill = (icon) => layout.icons[icon] && html`<span class="pill">${symbol(la
 
 const nameOf = (w) => w.title ?? widgets[w.type].title;
 
+const BACK = 'm274-450 227 227q9 9 9 21t-9 21q-9 9-21 9t-21-9L181-459q-5-5-7-10t-2-11q0-6 2-11t7-10l278-278q9-9 21-9t21 9q9 9 9 21t-9 21L274-510h496q13 0 21.5 8.5T800-480q0 13-8.5 21.5T770-450H274Z';
 function box(widget, id) {
   if (widget.type === 'group') {
     const tab = chosen[id] ?? 0;
@@ -36,7 +40,8 @@ function box(widget, id) {
       ${widget.widgets.map((w, i) => html`<div class="body" data-id="${id}.${i}" role="tabpanel"${i === tab ? '' : html` hidden`}></div>`)}</section>`;
   }
   const { href, frameless } = widgets[widget.type];
-  return html`<section class="widget ${frameless?.(widget) ? 'open' : 'frame'}"><h2 class="head">${href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${nameOf(widget)}</a>` : nameOf(widget)}</h2>
+  const goes = widget.opens; // the whole box leads to a page of its own or opens a window; the name is a real link or button, for the keyboard
+  return html`<section class="widget ${frameless?.(widget) ? 'open' : 'frame'}"${goes && html` data-opens="/${goes}"`}><h2 class="head">${goes === 'window' ? html`<button type="button" data-window aria-haspopup="dialog">${nameOf(widget)}</button>` : goes ? html`<a data-go href="/${goes}">${nameOf(widget)}</a>` : href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${nameOf(widget)}</a>` : nameOf(widget)}</h2>
     <div class="body" data-id="${id}"></div></section>`;
 }
 
@@ -44,11 +49,15 @@ function showPage() {
   const slug = location.pathname.replace(/^\/|\/$/g, '');
   page = layout.pages.find((p) => p.slug === slug) ?? layout.pages[0];
   document.title = page.slug ? `${page.name} · ${layout.title}` : layout.title;
-  $('pages').innerHTML = html`${layout.pages.map((p) => html`<a href="/${p.slug}"${p === page ? html` aria-current="page"` : ''}>${pill(p.icon)}<span>${p.name}</span></a>`)}`;
+  $('pages').innerHTML = html`${layout.pages.filter((p) => p.inside == null).map((p) => html`<a href="/${p.slug}"${p.slug === (page.inside ?? page.slug) ? html` aria-current="page"` : ''}>${pill(p.icon)}<span>${p.name}</span></a>`)}`;
 
   places = [];
   drawn.clear();
   const at = chosen[`page:${page.slug}`] ?? Math.max(0, page.columns.findIndex((c) => c.size === 'full'));
+  const inner = page.inside != null;
+  $('back').hidden = !inner;
+  $('back').innerHTML = html`${inner && html`<a data-go href="/${page.inside}" aria-label="Back">${symbol(BACK, 'outline')}</a><h1>${page.name}</h1>`}`;
+  document.body.classList.toggle('inner', inner); // on a phone: everything below each other, no bar with columns
   $('page').innerHTML = html`${page.columns.map((c, ci) => html`<div class="column ${c.size}" id="column-${ci}">${c.widgets.map((w, wi) => box(w, `${page.slug}.${ci}.${wi}`))}</div>`)}`;
   $('columns').innerHTML = html`${page.columns.map((c, i) => html`<button type="button" data-column="${i}" aria-controls="column-${i}">${pill(c.icon)}<span>${c.name}</span></button>`)}`;
   showColumn(at);
@@ -102,7 +111,9 @@ function draw(el, widget) {
     setOpen(ul, ul.nextElementSibling, open.has(id));
   }
   tick(next);
+  const slide = moves(el);
   patch(el, next); // only what is different, so bars move smoothly and nothing loses its place
+  slide();
 }
 
 function setOpen(ul, button, yes) {
@@ -128,8 +139,9 @@ function listen() {
   mine.addEventListener('edition', ({ data }) => { if (data !== layout.edition) { save(); location.reload(); } });
   mine.onmessage = ({ data }) => {
     const { key, ...answer } = JSON.parse(data);
+    if (demo) for (const d of answer.data?.devices ?? []) if (pretend.has(d.id)) pretendTo(d);
     answers[key] = answer;
-    for (const { el, widget } of places) if (keyOf(widget) === key) draw(el, widget);
+    for (const { el, widget } of places) if (keyOf(widget) === key) { draw(el, widget); redrawWindow(widget.type, answer.data); }
     $('refresh').classList.remove('busy');
   };
   mine.onerror = async () => {
@@ -168,8 +180,56 @@ document.addEventListener('visibilitychange', () => { tick(); if (document.hidde
 addEventListener('popstate', showPage);
 $('refresh').addEventListener('click', refresh);
 
+const pretend = new Map(); // demo: device -> what was done to it
+function pretendTo(d) {
+  const { blocked = d.blocked, pin = d.pin, on } = pretend.get(d.id);
+  Object.assign(d, { blocked, pin }, blocked ? { on: on ?? d.on, wifi: false, signal: null, speed: null } : { on: pin || d.on, wifi: true });
+}
+
+// Does something to a container, or to a device on the network. Returns what went wrong, or nothing.
+async function send(box, action) {
+  const device = ['block', 'allow', 'pin', 'unpin'].includes(action);
+  const [host, id] = [box.slice(0, box.lastIndexOf('/')), box.slice(box.lastIndexOf('/') + 1)];
+  if (demo) { // only pretends
+    await new Promise((done) => setTimeout(done, 1200));
+    if (device) {
+      const it = Object.values(answers).flatMap(({ data }) => data?.devices ?? []).find((d) => d.id === box);
+      pretend.set(box, { ...pretend.get(box), ...(action === 'pin' ? { pin: it?.on } : action === 'unpin' ? { pin: null } : { blocked: action === 'block', on: it?.on }) });
+    }
+    for (const { data } of Object.values(answers)) for (const d of data?.devices ?? []) if (device && d.id === box) pretendTo(d);
+    for (const { data } of Object.values(answers)) for (const h of data?.hosts ?? []) for (const c of h.containers) {
+      if (h.name === host && c.id === id) Object.assign(c, action === 'stop' ? { state: 'exited', status: 'Exited (137) 1 second ago', stoppedHere: true } : { state: 'running', status: 'Up 1 second', cpu: 0.01, mem: 2e8 });
+    }
+    return null;
+  }
+  try {
+    const answer = await fetch(device ? `/api/network?${new URLSearchParams({ id: box, action })}` : `/api/docker?${new URLSearchParams({ host, id, action })}`, { method: 'POST', headers: { 'X-Dashy': '1' } });
+    if (!answer.ok) return (await answer.text()) || 'That did not work';
+    await new Promise((done) => setTimeout(done, 600)); // its new state comes through the stream
+    return null;
+  } catch {
+    return 'Dashy could not be reached';
+  }
+}
+const redraw = () => { for (const { el, widget } of places) if (['docker', 'network', 'tailscale'].includes(widget.type)) draw(el, widget); };
+
+// A click anywhere in a box that opens a page or a window, unless it was for something in it or to select text.
+function opened(target) {
+  const box = target.closest('[data-opens]');
+  return box && !target.closest('a, button') && !String(getSelection()) ? box.querySelector('[data-go], [data-window]') : null;
+}
+
 document.addEventListener('click', (event) => {
-  const link = event.target.closest('#pages a, .logo');
+  const { target } = event;
+  press(target, redraw, send);
+  const inBox = opened(target);
+  const more = target.closest('[data-window]') ?? target.closest('li')?.querySelector('[data-window]') ?? (inBox?.matches('[data-window]') && inBox);
+  if (more) {
+    const { widget } = places.find(({ el }) => more.closest('.widget').contains(el));
+    openWindow(widget.type, more.dataset.window, widgets[widget.type], answers[keyOf(widget)]?.data);
+    return;
+  }
+  const link = event.target.closest('#pages a, .logo, [data-go]') ?? inBox;
   if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
     event.preventDefault();
     if (link.pathname !== location.pathname) history.pushState(null, '', link.pathname + location.search);
@@ -200,6 +260,8 @@ document.addEventListener('click', (event) => {
 // One tooltip for everything with data-tip: on hover, on keyboard focus, and on tap.
 const tip = $('tip');
 function place(text, middle, top, bottom) {
+  const over = document.querySelector('dialog[open]') ?? document.body; // a window covers all that is not in it
+  if (tip.parentElement !== over) over.append(tip);
   tip.hidden = false;
   tip.textContent = text;
   const { offsetWidth: w, offsetHeight: h } = tip;
@@ -208,6 +270,7 @@ function place(text, middle, top, bottom) {
 }
 function showTip(event) {
   const el = event.target.closest?.('[data-tip]');
+  if (!el && line && event.target.closest?.('.plot, #window')?.contains(line)) return; // a tapped graph gets the focus too, and keeps its number
   tip.hidden = !el;
   if (!el) return;
   const at = el.getBoundingClientRect();
@@ -218,9 +281,13 @@ document.addEventListener('focusin', showTip);
 
 // Graphs: a line at the point nearest the pointer, with its time and number. The arrow keys do the same.
 let line;
+let lit; // the bar that is pointed at, in a graph of bars
 function mark(plot, find) {
   const found = plot && point(plot.dataset.chart, find);
   line?.remove();
+  lit?.classList.remove('on');
+  lit = found?.slot === undefined ? null : plot.children[found.slot];
+  lit?.classList.add('on');
   line = null;
   if (!found) return;
   line = document.createElement('div');

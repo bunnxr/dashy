@@ -1,5 +1,7 @@
-// Docker containers, from the API of one or more Docker hosts. Only reads.
+// Docker containers, from the API of one or more Docker hosts, and starting, stopping and restarting them. Nothing else is ever sent.
 //   DOCKER_HOSTS=docker=unix:///var/run/docker.sock, nas=http://100.64.0.5:2375
+import http from 'node:http';
+import https from 'node:https';
 import { gather, NeedsSetup } from '../fetching.js';
 export const every = 5;
 export const always = 30;
@@ -19,13 +21,74 @@ export async function load({ env, local }) {
     const ask = (path) => (url.startsWith('unix:') ? local(`http://localhost${path}`, { socketPath: url.slice(7) }) : local(url + path));
     const list = await ask('/containers/json?all=1');
     const containers = await Promise.all(list.map(async (c) => ({
-      name: c.Names?.[0]?.slice(1) ?? c.Id.slice(0, 12), image: c.Image, state: c.State, status: c.Status,
+      id: c.Id.slice(0, 12), name: c.Names?.[0]?.slice(1) ?? c.Id.slice(0, 12), stoppedHere: stopped.has(c.Id.slice(0, 12)), image: c.Image, state: c.State, status: c.Status,
+      ports: portsOf(c.Ports), networks: Object.entries(c.NetworkSettings?.Networks ?? {}).map(([name, n]) => ({ name, ip: n?.IPAddress || null })),
       ...(c.State === 'running' ? await ask(`/containers/${c.Id}/stats?stream=false&one-shot=true`).then((s) => use(c.Id, s), () => null) : null),
     })));
     return [{ name, containers }];
   });
-  return { hosts: items, failed };
+  return { hosts: items, failed, controls: mayAct(env) };
 }
+
+// Docker lists a port once for IPv4 and once for IPv6, and a range port by port. Here each is said once: "8080 → 80", "6881–6889/udp".
+// A port that is not open to the outside has no arrow: { inside: '80', outside: null }.
+export function portsOf(ports) {
+  const own = new Map();
+  for (const { IP: ip = '', PrivatePort: inside, PublicPort: outside = null, Type: type } of ports ?? []) {
+    const at = outside && !['', '0.0.0.0', '::'].includes(ip) ? ip : ''; // only reachable on this address
+    own.set([at, outside, inside, type].join(), { at, outside, inside, type, more: 0 });
+  }
+  const runs = [];
+  for (const p of [...own.values()].sort((a, b) => !a.outside - !b.outside || a.type.localeCompare(b.type) || a.at.localeCompare(b.at) || a.outside - b.outside || a.inside - b.inside)) {
+    const last = runs.at(-1);
+    const next = last && last.type === p.type && last.at === p.at && p.inside === last.inside + last.more + 1 && (p.outside ? p.outside === last.outside + last.more + 1 : !last.outside);
+    if (next) last.more++; else runs.push(p);
+  }
+  const text = (from, more) => (more ? `${from}–${from + more}` : String(from));
+  return runs.map(({ at, outside, inside, type, more }) => ({
+    outside: outside && (at ? `${at.includes(':') ? `[${at}]` : at}:` : '') + text(outside, more), inside: text(inside, more) + (type === 'tcp' ? '' : `/${type}`),
+  }));
+}
+
+// ---- Start, stop, restart ----
+
+const ACTIONS = ['start', 'stop', 'restart'];
+const stopped = new Set(); // stopped from here, so that is no trouble
+const busy = new Set();
+export const mayAct = (env) => !/^(off|0|no|false)$/i.test(env.DOCKER_CONTROL?.trim() ?? '');
+
+// Returns what went wrong, or null. The host has to be one of DOCKER_HOSTS and the action one of three, so a page cannot ask for more.
+export async function act({ env }, { host, id, action }) {
+  if (!mayAct(env)) return 'Switched off in the settings';
+  const place = hostsOf(env.DOCKER_HOSTS ?? '').find((h) => h.name === host);
+  if (!place || !ACTIONS.includes(action) || !/^[a-f0-9]{12,64}$/.test(id)) return 'Unknown container or action';
+  if (busy.has(id)) return 'Already busy with it';
+  busy.add(id);
+  try {
+    const status = await post(place.url, `/containers/${id}/${action}`);
+    console.log(`Docker: ${action} ${id} on ${host}: ${status}`);
+    if (status === 403 || status === 401) return 'Docker does not allow this here';
+    if (status === 404) return 'That container is gone';
+    if (status !== 204 && status !== 304) return `Docker answered with error ${status}`; // 304: it already was
+    if (action === 'stop') stopped.add(id); else stopped.delete(id);
+    return null;
+  } catch (error) {
+    console.log(`Docker: ${action} ${id} on ${host}: ${error.message}`);
+    return error.message;
+  } finally {
+    busy.delete(id);
+  }
+}
+
+// Stopping waits until the container is really off, which its owner may have given a minute or more.
+const post = (url, path) => new Promise((resolve, reject) => {
+  const socket = url.startsWith('unix:');
+  const request = (url.startsWith('https:') ? https : http).request(socket ? `http://localhost${path}` : url + path,
+    { method: 'POST', timeout: 90e3, ...(socket && { socketPath: url.slice(7) }) }, (response) => { response.resume(); resolve(response.statusCode); });
+  request.on('timeout', () => request.destroy(new Error('Docker did not answer in time')));
+  request.on('error', (error) => reject(error.code ? new Error(`Docker could not be reached (${error.code})`) : error));
+  request.end();
+});
 
 // Docker counts CPU time since the start; the use is how much was added since last time, as a part of the whole machine.
 export function use(id, { cpu_stats: cpu, memory_stats: memory = {} }) {

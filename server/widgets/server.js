@@ -1,4 +1,5 @@
-// The computer Dashy runs on, and with Proxmox its guests, its storage and the other nodes. Only reads.
+// The computer Dashy runs on, read from Linux itself (server/machine.js), so it is complete on any Linux. Proxmox only adds what Linux
+// cannot tell: guests, its own storage, other nodes and the time before Dashy. Only reads.
 import { createMachine } from '../machine.js';
 export const every = 2;
 export const always = 10;
@@ -42,7 +43,7 @@ const asker = ({ env, local }) => async (path) => (await local(`${env.PROXMOX_UR
   throw new Error(error.status === 401 ? 'Proxmox did not accept PROXMOX_TOKEN' : `Proxmox ${error.message}`);
 })).data;
 
-export const readStatus = ({ cpu, memory, uptime, cpuinfo }) => ({ cpu, mem: memory.used, maxmem: memory.total, uptime, cores: cpuinfo.cpus });
+export const readStatus = ({ cpu, memory, swap, uptime, cpuinfo }) => ({ cpu, mem: memory.used, maxmem: memory.total, swap: swap?.used ?? 0, maxswap: swap?.total ?? 0, uptime, cores: cpuinfo.cpus });
 
 // Bytes per second. Proxmox works this out once a minute.
 async function traffic(name, ask) {
@@ -97,7 +98,7 @@ export function readResources(rows) {
 }
 
 export const record = ({ nodes, guests, storage }) => Object.fromEntries([
-  ...nodes.filter((n) => n.online).flatMap((n) => [[`node/${n.name}/cpu`, n.cpu], [`node/${n.name}/memory`, n.mem / n.maxmem], [`node/${n.name}/in`, n.in], [`node/${n.name}/out`, n.out]]),
+  ...nodes.filter((n) => n.online).flatMap((n) => [[`node/${n.name}/cpu`, n.cpu], [`node/${n.name}/memory`, n.mem / n.maxmem], ...(n.maxswap ? [[`node/${n.name}/swap`, n.swap / n.maxswap]] : []), [`node/${n.name}/in`, n.in], [`node/${n.name}/out`, n.out]]),
   ...guests.filter((g) => g.running).flatMap((g) => [[`guest/${g.name}/cpu`, g.cpu], [`guest/${g.name}/memory`, g.mem]]),
   ...storage.map((s) => [`storage/${s.name}`, s.used / s.total]),
 ]);

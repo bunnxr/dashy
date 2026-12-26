@@ -10,7 +10,7 @@ export const bar = (part, { mark, label, plain } = {}) => {
 };
 
 export const meter = (name, part, detail, options) => html`<div class="meter">
-  <div class="row"><span class="cut">${name}</span><span class="strong${part >= 0.85 ? ' bad' : ''}">${percent(part)}</span></div>
+  <div class="row"><span class="cut">${name}</span><span class="strong${part >= 0.85 && !options?.plain ? ' bad' : ''}">${percent(part)}</span></div>
   ${bar(part, { label: name, ...options })}
   ${detail && html`<div class="row small dim">${detail}</div>`}</div>`;
 

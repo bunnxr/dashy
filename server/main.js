@@ -3,8 +3,10 @@
 //   GET  /a/<version>/...          its scripts, styles and font (kept by the browser until they change)
 //   GET  /api/live?keys=a,b        an open stream: each widget's data now, and again whenever it changes
 //   POST /api/refresh?keys=a,b     ask the sources again now
+//   POST /api/docker?host=&id=&action=   start, stop or restart a container. This and the next are all that change something elsewhere
+//   POST /api/network?id=&action=        block, allow, pin or unpin a device, in UniFi
 //   POST /plex/<PLEX_WEBHOOK>      Plex says that somebody plays, pauses or stops. The only thing that needs no login from outside
-//   GET  /api/plex/photo?user=     a Plex account's picture
+//   GET  /api/plex/cover?id=       the cover of what is being watched
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, watchFile } from 'node:fs';
 import http from 'node:http';
@@ -18,7 +20,9 @@ import { createLayout } from './layout.js';
 import { createLive } from './live.js';
 import { announce, localName } from './local-name.js';
 import { tools as makeTools } from './fetching.js';
-import { hear, photo } from './widgets/plex.js';
+import { act } from './widgets/docker.js';
+import { act as actOnDevice } from './widgets/network.js';
+import { cover, hear } from './widgets/plex.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const DATA = process.env.DASHY_DATA || join(ROOT, 'data');
@@ -98,14 +102,20 @@ async function handle(request, response) {
       live.refresh((searchParams.get('keys') ?? '').split(','));
       return answer(204);
     }
+    if ((pathname === '/api/docker' || pathname === '/api/network') && request.method === 'POST') {
+      if (!request.headers['x-dashy']) return answer(403, 'Not from the page');
+      const failed = await (pathname === '/api/docker' ? act : actOnDevice)(tools, Object.fromEntries(searchParams));
+      live.soon(pathname.slice(5));
+      return failed ? answer(409, failed) : answer(204);
+    }
     if (request.method !== 'GET' && request.method !== 'HEAD') return answer(405, 'GET only');
     if (pathname === '/api/live') {
       response.writeHead(200, { ...SAFE, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
       response.write(`event: edition\ndata: ${edition}\n\n`);
       return live.watch(response, (searchParams.get('keys') ?? '').split(','), searchParams.has('demo'));
     }
-    if (pathname === '/api/plex/photo') {
-      const picture = await photo(tools, searchParams.get('user') ?? '');
+    if (pathname === '/api/plex/cover') {
+      const picture = await cover(tools, searchParams.get('id') ?? '');
       return picture ? answer(200, picture.body, { 'Content-Type': picture.type, 'Cache-Control': 'private, max-age=86400' }) : answer(404, 'No picture');
     }
     if (pathname.startsWith('/api/')) return answer(404, 'Not found');

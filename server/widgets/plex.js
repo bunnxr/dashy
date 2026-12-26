@@ -4,10 +4,13 @@
 // how far it is in what it watches: when that moves, it is being watched. That is slow and a guess. Better, in this order:
 //   TAUTULLI_URL   the owner's Tautulli, where the accounts may look as guests: exact, within seconds (server/tautulli.js)
 //   PLEX_WEBHOOK   the server says at once when an account plays, pauses and stops. Needs Plex Pass
+import { createHash } from 'node:crypto';
 import { NeedsSetup, webLink } from '../fetching.js';
-import { playing } from '../tautulli.js';
+import { picture, playing } from '../tautulli.js';
 export const every = 3;
-export const always = 30; // so the answer is already there when a page opens
+// Guessing needs to have looked before, so also when no page is open. Tautulli knows at once, so then it is left alone.
+let guessing = false;
+export const always = (env) => (env.TAUTULLI_URL && !guessing ? null : 30);
 export const home = true;
 
 const PLEX = 'https://plex.tv/api/v2';
@@ -81,13 +84,34 @@ export const NEWEST = [4, 1].map((type) => `/library/all?type=${type}&sort=lastV
 
 const progress = (item) => ({ position: item.viewOffset ?? 0, length: item.duration ?? 0 });
 
-// { title, detail, paused, position, length, at } of what this account watches on this server, or null.
+// ---- Covers ----
+
+const covers = new Map(); // id -> how to get the picture. The page only knows the id, so it cannot ask for anything else
+
+// The address of a title's cover on the page: the show's, or the film's own. Null when it has none.
+function coverOf({ grandparentThumb, thumb }, from, get) {
+  const path = grandparentThumb || thumb;
+  if (!/^\/library\/(metadata|collections|parts)\/[\w/-]+$/.test(path ?? '')) return null;
+  const id = createHash('sha256').update(`${from} ${path}`).digest('hex').slice(0, 16);
+  covers.delete(id); // the newest last
+  covers.set(id, (tools) => get(tools, path));
+  if (covers.size > 50) covers.delete(covers.keys().next().value);
+  return `/api/plex/cover?id=${id}`;
+}
+
+// Small, or as it is when the server does not make small ones for this account.
+const fromServer = (server, item) => coverOf(item, server.id, async ({ get }, path) => {
+  const ask = (at) => get(new URL(at, server.address), { headers: { ...headers(server.token), Accept: 'image/*' }, timeout: 8000 });
+  return ask(`/photo/:/transcode?${new URLSearchParams({ width: 160, height: 240, minSize: 1, upscale: 1, url: path })}`).catch(() => ask(path));
+});
+
+// { title, detail, cover, paused, position, length, at } of what this account watches on this server, or null.
 async function watching(tools, server, me) {
   const items = async (path) => (await tools.json(new URL(path, server.address), { headers: headers(server.token), timeout: 8000 })).MediaContainer?.Metadata ?? [];
   if (!server.closed) {
     try {
       const mine = (await items('/status/sessions')).find(({ User }) => String(User?.id) === me.id || (server.owned && String(User?.id) === '1'));
-      return mine ? { ...nameOf(mine), ...progress(mine), paused: mine.Player?.state === 'paused', at: Date.now() } : null;
+      return mine ? { ...nameOf(mine), ...progress(mine), cover: fromServer(server, mine), paused: mine.Player?.state === 'paused', at: Date.now() } : null;
     } catch (error) {
       if (![401, 403, 404].includes(error.status)) throw error;
       server.closed = true; // not the owner: from now on only the progress
@@ -111,7 +135,7 @@ async function watching(tools, server, me) {
     const since = old && offset === old.offset ? old.since : now; // how long it has been at this point
     places.set(key, { offset, since, seen: now, moved });
     const at = Math.max(moved, offset ? (item.lastViewedAt ?? 0) * 1000 : 0);
-    if (now - at < MOVING && at > (newest?.at ?? 0)) newest = { ...nameOf(item), ...progress(item), paused: now - since > STILL, at };
+    if (now - at < MOVING && at > (newest?.at ?? 0)) newest = { ...nameOf(item), ...progress(item), cover: fromServer(server, item), paused: now - since > STILL, at };
   }
   return newest;
 }
@@ -139,6 +163,7 @@ export async function hear({ json }, { event, Account: account, Server: from, Me
   }
   told.set(state.me.id, Object.assign(now, { key: item.ratingKey }));
   const server = state.servers?.find((s) => s.id === from?.uuid);
+  if (server) now.cover = fromServer(server, item);
   if (server && (!now.length || (item.viewOffset == null && !before))) {
     const whole = await json(new URL(`/library/metadata/${encodeURIComponent(item.ratingKey)}`, server.address), { headers: headers(server.token), timeout: 5000 }).then((r) => r.MediaContainer?.Metadata?.[0], () => null);
     now.length ||= whole?.duration ?? 0;
@@ -162,17 +187,17 @@ function note(account, text) {
   notes.set(account.token, text);
 }
 
-const cardOf = (account, me) => ({ id: me?.id, name: account.name ?? me?.name ?? 'Plex', photo: Boolean(me?.photo) });
+const cardOf = (account, me) => ({ id: me?.id, name: account.name ?? me?.name ?? 'Plex' });
 
-// From Tautulli. Then only the name and photo come from Plex, and no server is looked for.
+// From Tautulli. Then only the name comes from Plex, and no server is looked for.
 async function lookThere(tools, account) {
   const known = found.get(account.token);
   const [now] = await Promise.all([
-    playing(tools, account.token),
+    playing(tools, account.token, accountsOf(tools.env).map((a) => a.token)), // asks every 5 or 10 seconds at most
     known?.me || Date.now() - (known?.at ?? 0) < AGAIN || whoIs(tools, account).then((me) => ({ me }), () => ({ error: 'Plex did not answer' })).then((who) => found.set(account.token, { at: Date.now(), ...who })),
   ]);
   const { item, ...rest } = now ?? {};
-  return { ...cardOf(account, found.get(account.token)?.me), title: null, ...(item && nameOf(item)), ...rest, error: null };
+  return { ...cardOf(account, found.get(account.token)?.me), title: null, ...(item && { ...nameOf(item), cover: coverOf(item, 'tautulli', (t, path) => picture(t, account.token, path)) }), ...rest, error: null };
 }
 
 async function look(tools, account) {
@@ -206,20 +231,19 @@ async function guess(tools, account) {
 export async function load(tools) {
   const accounts = accountsOf(tools.env);
   if (!accounts.length) throw new NeedsSetup('a Plex token in a setting that ends in _PLEX_API, such as MYNAME_PLEX_API');
-  return { people: await Promise.all(accounts.map((account) => look(tools, account))) };
+  const people = await Promise.all(accounts.map((account) => look(tools, account)));
+  guessing = people.some((p) => p.note);
+  return { people };
 }
 
-// The account's picture. It goes through here, so the browser never talks to Plex.
-export async function photo(tools, id) {
-  const who = () => [...found.values()].find((state) => state.me?.id === id)?.me;
+// The picture of a cover. It goes through here, so the browser never talks to Plex and never sees a token.
+export async function cover(tools, id) {
   try {
-    if (!who()) await load(tools); // just started
-    const url = who()?.photo;
-    if (!/^https:\/\/([a-z0-9-]+\.)*plex\.tv\//.test(url ?? '')) return null;
-    const picture = await tools.get(url);
-    const type = picture.headers.get('Content-Type') ?? '';
-    if (!/^image\/(jpeg|png|webp|gif)/.test(type)) return null;
-    return { type, body: Buffer.from(await picture.arrayBuffer()) };
+    if (!covers.has(id)) await load(tools); // just started
+    const answer = await covers.get(id)?.(tools);
+    const type = answer?.headers.get('Content-Type') ?? '';
+    if (!/^image\/(jpeg|png|webp|gif)/.test(type)) { answer?.body?.cancel(); return null; }
+    return { type, body: Buffer.from(await answer.arrayBuffer()) };
   } catch {
     return null;
   }

@@ -38,9 +38,9 @@ export function tools(env, history) {
 }
 
 // JSON from something on the home network: over a socket file, or with a certificate nobody signed. fetch() can do neither.
-function local(url, options = {}) {
+function local(url, { body, ...options } = {}) {
   return new Promise((resolve, reject) => {
-    const request = (url.startsWith('http:') ? http : https).get(url, { timeout: 8000, ...options }, (response) => {
+    const request = (url.startsWith('http:') ? http : https).request(url, { timeout: 8000, ...options }, (response) => {
       let text = '';
       response.setEncoding('utf8').on('data', (part) => (text += part)).on('error', reject).on('end', () => {
         if (response.statusCode !== 200) return reject(Object.assign(new Error(`answered with error ${response.statusCode}`), { status: response.statusCode }));
@@ -49,6 +49,7 @@ function local(url, options = {}) {
     });
     request.on('timeout', () => request.destroy(new Error('did not answer in time')));
     request.on('error', (error) => reject(error.code ? new Error(`could not be reached (${error.code})`) : error));
+    request.end(body);
   });
 }
 

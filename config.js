@@ -3,10 +3,13 @@
 //
 //   page     name, icon, slug (its address), columns. Icons: any name from fonts.google.com/icons, such as 'home'
 //   column   name and icon (its tab on a phone), size ("small" or "full"), widgets
-//   widget   type (a file in web/widgets/), title, limit (rows before "Show more"), and its own options
+//   widget   type (a file in web/widgets/), title, limit (rows before "Show more"), and its own options.
+//            opens: 'slug' makes the whole box a link to that page, and opens: 'window' (claude) opens a small window; view picks a part of cloudflare (main, limits, workers)
+//            and server (main, storage, guests)
+//   inside   'slug' of another page: this page is not in the menu, and has an arrow back to that one
 //   group    several widgets in one box with tabs: { type: 'group', widgets: [...] }
 //   graph    { type: 'graph', title, series: ['node/*/cpu'], unit: 'percent', 'bytes', 'rate' or 'number' }. The * is any name.
-//            Names: node/<name>/cpu memory in out, guest/<name>/cpu memory, container/<name>/cpu memory, storage/<name>,
+//            Names: node/<name>/cpu memory swap in out, guest/<name>/cpu memory, container/<name>/cpu memory, storage/<name>,
 //            claude/session claude/week, cloudflare/<meter>
 
 const CHANNELS = ['@LinusTechTips', '@JeffGeerling', '@Fireship', '@Level1Techs', '@TechnoTim', '@LearnLinuxTV'];
@@ -27,9 +30,25 @@ export default {
     {
       name: 'Home', icon: 'home', slug: '',
       columns: [
-        { name: 'Usage', icon: 'data_usage', size: 'full', widgets: [{ type: 'claude' }, { type: 'cloudflare' }] },
-        { name: 'Machines', icon: 'memory', size: 'full', widgets: [{ type: 'server', limit: 12 }] },
-        { name: 'Containers', icon: 'deployed_code', size: 'full', widgets: [{ type: 'plex' }, { type: 'docker', limit: 12 }] },
+        { name: 'Server', icon: 'memory', size: 'full', widgets: [{ type: 'server', view: 'main', opens: 'server' }, { type: 'plex' }] },
+        { name: 'Network', icon: 'lan', size: 'full', widgets: [{ type: 'group', widgets: [{ type: 'network' }, { type: 'tailscale' }] }, { type: 'docker', limit: 12 }] },
+        { name: 'Usage', icon: 'data_usage', size: 'full', widgets: [{ type: 'claude', opens: 'window' }, { type: 'cloudflare', view: 'main', opens: 'cloudflare' }] },
+      ],
+    },
+    {
+      name: 'Cloudflare', slug: 'cloudflare', inside: '',
+      columns: [
+        { name: 'Requests', size: 'full', widgets: [{ type: 'cloudflare', view: 'main', title: 'Requests' }] },
+        { name: 'Limits', size: 'full', widgets: [{ type: 'cloudflare', view: 'limits', title: 'Storage and databases' }] },
+        { name: 'Workers', size: 'full', widgets: [{ type: 'cloudflare', view: 'workers', title: 'Workers today', limit: 20 }] },
+      ],
+    },
+    {
+      name: 'Server', slug: 'server', inside: '',
+      columns: [
+        { name: 'Machine', size: 'full', widgets: [{ type: 'server', view: 'main', title: 'Machine' }] },
+        { name: 'Storage', size: 'full', widgets: [{ type: 'server', view: 'storage', title: 'Storage' }] },
+        { name: 'Guests', size: 'full', widgets: [{ type: 'server', view: 'guests', title: 'Guests', limit: 20 }] },
       ],
     },
     {
@@ -78,34 +97,6 @@ export default {
                 { type: 'news', title: 'World', feeds: WORLD, limit: 16 },
               ],
             },
-          ],
-        },
-      ],
-    },
-    {
-      name: 'Graphs', icon: 'monitoring', slug: 'graphs',
-      columns: [
-        {
-          name: 'Server', icon: 'dns', size: 'full',
-          widgets: [
-            { type: 'graph', title: 'CPU', series: ['node/*/cpu'], unit: 'percent' },
-            { type: 'graph', title: 'Memory', series: ['node/*/memory'], unit: 'percent' },
-            { type: 'graph', title: 'Network in', series: ['node/*/in'], unit: 'rate' },
-            { type: 'graph', title: 'Network out', series: ['node/*/out'], unit: 'rate' },
-          ],
-        },
-        {
-          name: 'Guests', icon: 'memory', size: 'full',
-          widgets: [
-            { type: 'graph', title: 'CPU by guest', series: ['guest/*/cpu'], unit: 'percent' },
-            { type: 'graph', title: 'Memory by guest', series: ['guest/*/memory'], unit: 'bytes' },
-          ],
-        },
-        {
-          name: 'Usage', icon: 'data_usage', size: 'full',
-          widgets: [
-            { type: 'graph', title: 'Claude', series: ['claude/*'], unit: 'percent' },
-            { type: 'graph', title: 'Storage', series: ['storage/*'], unit: 'percent' },
           ],
         },
       ],

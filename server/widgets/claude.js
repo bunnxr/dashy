@@ -12,7 +12,7 @@ const run = promisify(execFile);
 let off;
 
 // "claude -p /usage" is Claude Code's own command. It prints the plan limits without asking the model, so it uses nothing.
-export async function load({ env }) {
+export async function load({ env, graph }) {
   if (env.CLAUDE_USAGE !== '1') throw new NeedsSetup('CLAUDE_USAGE=1, on a computer where Claude Code is logged in');
   if (off) throw new Error(off);
   const { stdout } = await run(env.CLAUDE_BIN || 'claude', ['-p', '/usage', '--output-format', 'json', '--no-session-persistence', '--model', 'haiku'],
@@ -24,10 +24,44 @@ export async function load({ env }) {
     off = 'Claude Code answered /usage with the model, which uses up the plan. Stopped asking: the command must have changed.';
     throw new Error(off);
   }
-  return readUsage(answer.result);
+  const usage = readUsage(answer.result);
+  return { ...usage, ...readPast(usage.windows, (name, range) => graph([name], range)[0]?.points ?? []) };
 }
 
-export const record = ({ windows }) => Object.fromEntries(windows.map((w) => [`claude/${w.name.replace(/^Current /, '').replace(' (all models)', '')}`, w.used / 100]));
+const seriesOf = ({ name }) => `claude/${name.replace(/^Current /, '').replace(' (all models)', '')}`;
+export const record = ({ windows }) => Object.fromEntries(windows.map((w) => [seriesOf(w), w.used / 100]));
+
+const RESET = 0.03; // a number that falls this much has started again; less is rounding
+const minute = (ms) => Math.floor(ms / 60e3) * 60;
+
+// What the kept numbers say. All parts are of the limit, 0 to 1; times in points are seconds, others milliseconds.
+//   session, week   the line since that window started: [[time, average, highest], ...]
+//   days            the last 7 days: { at, used } (used: null when nothing was measured)
+export function readPast(windows, pointsOf, now = Date.now()) {
+  const line = (window, range) => {
+    if (!window?.resets || window.resets < now) return [];
+    const start = (window.resets - window.length) / 1000;
+    return [[start, 0, 0], ...pointsOf(seriesOf(window), range).filter(([t]) => t >= start && t < minute(now)), [minute(now), window.used / 100, window.used / 100]];
+  };
+  const session = windows.find((w) => w.name === 'Current session');
+  const week = windows.find((w) => /^Current week( \(all models\))?$/.test(w.name));
+  const past = { session: line(session, 'day'), week: line(week, 'week'), days: [] };
+  if (!week) return past;
+
+  // The highest number of each half hour, and what came on top of the one before.
+  const half = [...pointsOf(seriesOf(week), 'week'), [minute(now), 0, week.used / 100]];
+  const added = half.map(([t, , high], i) => {
+    const more = i ? high - half[i - 1][2] : 0;
+    return [t * 1000, more > 0 ? more : more <= -RESET ? high : 0];
+  });
+  for (let back = 6; back >= 0; back--) {
+    const at = new Date(now); at.setHours(0, 0, 0, 0); at.setDate(at.getDate() - back);
+    const end = new Date(at); end.setDate(end.getDate() + 1);
+    const own = added.filter(([t]) => t >= at && t < end);
+    past.days.push({ at: at.getTime(), used: own.length ? own.reduce((sum, [, n]) => sum + n, 0) : null });
+  }
+  return past;
+}
 
 // "Current week (all models): 31% used · day 5 of 7 · resets Dec 28, 4:30pm (Asia/Kolkata)"
 export function readUsage(text, now = new Date()) {

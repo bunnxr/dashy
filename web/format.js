@@ -14,6 +14,14 @@ export function bytes(n, base = 1024) {
   return `${n < 10 && i > 1 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
 }
 
+// Network speed, given in bytes a second and shown in bits, like internet plans are.
+export function bits(n) {
+  n *= 8;
+  if (n < 1e3) return '0';
+  if (n < 1e6) return `${Math.round(n / 1e3)} kbps`;
+  return n < 1e9 ? `${n < 1e7 ? (n / 1e6).toFixed(1) : Math.round(n / 1e6)} Mbps` : `${(n / 1e9).toFixed(1)} Gbps`;
+}
+
 export function span(ms) {
   const minutes = Math.max(0, Math.floor(ms / 60e3));
   if (minutes < 1) return 'under 1m';
