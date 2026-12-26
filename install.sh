@@ -7,7 +7,10 @@
 #
 # Everything is in the home folder of whoever runs this, in ~/dashy: settings.env, dashy.db (the history), app/, and node/ if the
 # system has no recent Node. Outside it there is only /etc/systemd/system/dashy.service, Claude Code in ~/.local, curl if it was
-# missing, and on Proxmox a user that can only look. Nothing is upgraded.
+# missing, and on Proxmox a user that can only look and /etc/claude-code, which keeps Claude from doing anything on that machine.
+# Nothing is upgraded.
+#
+# Every step looks at what is there and adds only what is missing, so an update also brings what is new in this script. Keep it so.
 set -eu
 
 say() { printf '%s\n' "$*"; }
@@ -72,6 +75,34 @@ get_claude() {
   say "Installing Claude Code..."
   as_user bash -c 'set -o pipefail; cd; curl -fsSL https://claude.ai/install.sh | bash' </dev/null || say "Claude Code could not be installed. Everything else works without it."
   find_claude
+}
+
+# On a Proxmox host Claude Code is only there for its /usage, so all its tools are switched off, for every user. Only root can
+# change that. Other machines are left alone: somebody may work with Claude Code there.
+lock_claude() {
+  [ -d /etc/pve ] && [ -n "$claude" ] || return 0
+  rules=/etc/claude-code
+  as_root mkdir -p "$rules/managed-settings.d"
+  # Other files there are added up with this one. Without the main file it is not certain that the folder is read.
+  [ -e "$rules/managed-settings.json" ] || printf '{}\n' | as_root tee "$rules/managed-settings.json" >/dev/null
+  printf '{ "permissions": { "deny": ["*"], "disableBypassPermissionsMode": "disable" } }\n' | as_root tee "$rules/managed-settings.d/50-dashy.json" >/dev/null
+  as_root chmod 755 "$rules" "$rules/managed-settings.d"
+  as_root chmod 644 "$rules/managed-settings.json" "$rules/managed-settings.d/50-dashy.json"
+}
+
+# Settings that this version knows and the owner's file does not mention yet are added at its end, switched off.
+new_settings() {
+  awk '
+    { sub(/\r$/, "") }
+    NR == FNR { line = $0; sub(/^# */, "", line); if (line ~ /^[A-Z][A-Z0-9_]*=/) { sub(/=.*/, "", line); known[line] = 1 } next }
+    /^$/ { held = ""; next }
+    { line = $0; sub(/^# */, "", line) }
+    line !~ /^[A-Z][A-Z0-9_]*=/ { held = held $0 "\n"; next }
+    { name = line; sub(/=.*/, "", name); if (!(name in known)) printf "\n%s# %s\n", held, line; held = "" }
+  ' "$dir/settings.env" "$dir/app.new/settings.example.env" > "$temp/new.env"
+  [ -s "$temp/new.env" ] || return 0
+  as_user tee -a "$dir/settings.env" < "$temp/new.env" >/dev/null
+  say "New settings were added at the end of settings.env, switched off."
 }
 
 # A user for Dashy that can look at everything and change nothing. Its token goes straight into the settings.
@@ -161,8 +192,10 @@ install() {
 
   [ -f "$dir/settings.env" ] || as_user cp "$dir/app.new/settings.example.env" "$dir/settings.env"
   as_user chmod 600 "$dir/settings.env"
+  new_settings
   connect_proxmox
   get_claude
+  lock_claude
   if [ -n "$claude" ]; then set_setting CLAUDE_USAGE 1; fi
   make_service
 
@@ -180,7 +213,7 @@ install() {
 
   address=$(hostname -I 2>/dev/null | awk '{print $1}')
   say ""
-  if [ -n "$updating" ]; then say "Dashy is up to date. Settings and history are as they were."; fi
+  if [ -n "$updating" ]; then say "Dashy is up to date. Your settings and history are kept."; fi
   say "Dashy is on http://${address:-localhost}:$port and starts with the machine."
   say "Settings:  nano $dir/settings.env"
   say "Restart:   systemctl restart dashy"
@@ -204,6 +237,7 @@ uninstall() {
     if [ -f "$dir/settings.env" ]; then as_user sed -i 's/^PROXMOX_TOKEN=dashy@pve!.*/# PROXMOX_TOKEN=/' "$dir/settings.env"; fi
   fi
   say "Dashy is gone. Your settings and history are still in $dir, and Claude Code is still installed."
+  if [ -f /etc/claude-code/managed-settings.d/50-dashy.json ]; then say "Claude Code may still do nothing here. To allow it again: rm /etc/claude-code/managed-settings.d/50-dashy.json"; fi
 }
 
 # Called on the last lines, so a download that stops halfway does nothing.

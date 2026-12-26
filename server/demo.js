@@ -34,10 +34,10 @@ const make = {
     ['immich', 'running', 'Up 3 days (healthy)'], ['sonarr', 'running', 'Up 3 days'], ['radarr', 'running', 'Up 3 days'], ['seerr', 'running', 'Up 12 hours'],
     ['prowlarr', 'running', 'Up 3 days (unhealthy)'], ['nginx', 'running', 'Up 3 days'], ['backup', 'exited', 'Exited (1) 2 hours ago'],
   ].map(([name, state, status], i) => ({ name, state, status, image: `${name}:latest`, ...(state === 'running' && { cpu: 0.002 * i * i, mem: (180 + i * 97) * 2 ** 20 }) })) }] }),
-  plex: () => ({ server: 'Home', sessions: [
+  plex: () => ({ failed: [], servers: [{ id: 'a', name: 'Home', sessions: [
     { user: 'Charlie', title: 'Severance', detail: 'S2 E4 · Woe’s Hollow', player: 'Living room TV', how: 'Direct play', quality: '4K', mbps: 38.2, at: 1.2e6, length: 3e6 },
     { user: 'Sanji', title: 'Dune: Part Two', detail: '2024', player: 'Pixel', paused: true, away: true, how: 'Transcoding', quality: '1080p', mbps: 8, at: 6.6e6, length: 9.9e6 },
-  ] }),
+  ] }, { id: 'b', name: 'Attic', sessions: [] }] }),
 };
 
 function wave(now, range, middle, swing, seed = 1) {

@@ -3,7 +3,7 @@
 //   GET  /a/<version>/...          its scripts, styles and font (kept by the browser until they change)
 //   GET  /api/live?keys=a,b        an open stream: each widget's data now, and again whenever it changes
 //   POST /api/refresh?keys=a,b     ask the sources again now
-//   GET  /api/plex/art?path=       a poster from the Plex server
+//   GET  /api/plex/art?server=&path=   a poster from the Plex server
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import http from 'node:http';
@@ -69,7 +69,7 @@ const server = http.createServer(async (request, response) => {
       return live.watch(response, (searchParams.get('keys') ?? '').split(','), searchParams.has('demo'));
     }
     if (pathname === '/api/plex/art') {
-      const picture = await art(tools, searchParams.get('path') ?? '');
+      const picture = await art(tools, searchParams.get('server') ?? '', searchParams.get('path') ?? '');
       return picture ? answer(200, picture.body, { 'Content-Type': picture.type, 'Cache-Control': 'private, max-age=604800, immutable' }) : answer(404, 'No picture');
     }
     if (pathname.startsWith('/api/')) return answer(404, 'Not found');
