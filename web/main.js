@@ -84,7 +84,7 @@ function draw(el, widget) {
     try {
       out = html`${render(answer.data ?? null, widget)}
         ${answer.error && html`<p class="notice">${answer.error}. Showing what was there ${ago(answer.at)} ago</p>`}
-        ${answer.data?.failed?.length > 0 && !['cloudflare', 'plex'].includes(widget.type) && html`<p class="notice" data-tip="${answer.data.failed.join('\n')}">${answer.data.failed.length} of the sources did not answer</p>`}
+        ${answer.data?.failed?.length > 0 && widget.type !== 'cloudflare' && html`<p class="notice" data-tip="${answer.data.failed.join('\n')}">${answer.data.failed.length} of the sources did not answer</p>`}
         ${answer.sample && html`<p class="setup">Sample data</p>`}`;
     } catch (error) {
       console.error(widget.type, error);
@@ -125,6 +125,7 @@ function listen() {
   if (document.hidden || !keys()) return;
   const mine = (stream = new EventSource(`/api/live?keys=${keys()}${demo}`));
   mine.onopen = () => { failures = 0; $('status').textContent = ''; };
+  mine.addEventListener('edition', ({ data }) => { if (data !== layout.edition) { save(); location.reload(); } });
   mine.onmessage = ({ data }) => {
     const { key, ...answer } = JSON.parse(data);
     answers[key] = answer;

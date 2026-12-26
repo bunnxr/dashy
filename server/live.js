@@ -86,6 +86,11 @@ export function createLive({ layout, tools, history }) {
       response.on('close', () => watchers.delete(response));
       look();
     },
+    // The settings changed: what is at home, not connected or broken is asked again now.
+    again() {
+      for (const [key, entry] of entries) if (kindOf(key).home || entry.needs || entry.error) entry.tried = 0;
+      look();
+    },
     refresh(asked) {
       for (const key of new Set(asked)) if (layout.find(key) && Date.now() - (entries.get(key)?.tried ?? 0) > 5000) load(key);
     },

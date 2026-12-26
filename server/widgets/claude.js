@@ -15,7 +15,7 @@ export async function load({ env }) {
   if (env.CLAUDE_USAGE !== '1') throw new NeedsSetup('CLAUDE_USAGE=1, on a computer where Claude Code is logged in');
   if (off) throw new Error(off);
   const { stdout } = await run(env.CLAUDE_BIN || 'claude', ['-p', '/usage', '--output-format', 'json', '--no-session-persistence', '--model', 'haiku'],
-    { cwd: os.tmpdir(), timeout: 45e3, windowsHide: true }).catch((error) => {
+    { env, cwd: os.tmpdir(), timeout: 45e3, windowsHide: true }).catch((error) => {
     throw new Error(error.code === 'ENOENT' ? 'Claude Code is not installed here' : error.killed ? 'Claude Code did not answer in time' : 'Claude Code could not show the limits. Is it logged in?');
   });
   const answer = JSON.parse(stdout);

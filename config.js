@@ -1,4 +1,4 @@
-// What is on the dashboard: pages hold columns, columns hold widgets. Edit it and restart. A config.js next to settings.env, if there is one,
+// What is on the dashboard: pages hold columns, columns hold widgets. A config.js next to settings.env, if there is one,
 // is used instead of this file; updates never touch that one.
 //
 //   page     name, icon, slug (its address), columns. Icons: any name from fonts.google.com/icons, such as 'home'
@@ -7,7 +7,7 @@
 //   group    several widgets in one box with tabs: { type: 'group', widgets: [...] }
 //   graph    { type: 'graph', title, series: ['node/*/cpu'], unit: 'percent', 'bytes', 'rate' or 'number' }. The * is any name.
 //            Names: node/<name>/cpu memory in out, guest/<name>/cpu memory, container/<name>/cpu memory, storage/<name>,
-//            claude/session claude/week, cloudflare/<meter>, plex/streams plex/bandwidth
+//            claude/session claude/week, cloudflare/<meter>
 
 const CHANNELS = ['@LinusTechTips', '@JeffGeerling', '@Fireship', '@Level1Techs', '@TechnoTim', '@LearnLinuxTV'];
 
@@ -106,7 +106,6 @@ export default {
           widgets: [
             { type: 'graph', title: 'Claude', series: ['claude/*'], unit: 'percent' },
             { type: 'graph', title: 'Storage', series: ['storage/*'], unit: 'percent' },
-            { type: 'graph', title: 'Plex streaming', series: ['plex/bandwidth'], unit: 'rate' },
           ],
         },
       ],

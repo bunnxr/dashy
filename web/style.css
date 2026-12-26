@@ -135,10 +135,10 @@ h3 { color: var(--on); font-weight: 500; }
 .clip { display: flex; gap: 14px; } .clip > div { min-width: 0; }
 .clip img { flex: none; width: 116px; height: 65px; object-fit: cover; border-radius: 12px; background: var(--high); }
 
-.watching { display: flex; gap: 14px; } .watching > div:last-child { flex: 1; min-width: 0; }
-.watching img, .poster { flex: none; width: 60px; height: 90px; object-fit: cover; border-radius: 12px; background: var(--highest); }
-.poster { display: grid; place-items: center; font-size: 24px; color: var(--on-variant); }
-.who { color: var(--primary); font-weight: 500; }
+.people { display: flex; flex-direction: column; gap: 14px; }
+.people li { display: flex; align-items: center; gap: 14px; } .people div { flex: 1; min-width: 0; }
+.people img, .photo { flex: none; width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: var(--highest); }
+.photo { display: grid; place-items: center; font-size: 18px; color: var(--on-variant); }
 
 .days { display: grid; grid-template-columns: repeat(7, 1fr); justify-items: center; row-gap: 2px; margin-top: -4px; }
 .days > * { width: 30px; line-height: 30px; text-align: center; }

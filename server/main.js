@@ -3,27 +3,34 @@
 //   GET  /a/<version>/...          its scripts, styles and font (kept by the browser until they change)
 //   GET  /api/live?keys=a,b        an open stream: each widget's data now, and again whenever it changes
 //   POST /api/refresh?keys=a,b     ask the sources again now
-//   GET  /api/plex/art?server=&path=   a poster from the Plex server
+//   GET  /api/plex/photo?user=     a Plex account's picture
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, watchFile } from 'node:fs';
 import http from 'node:http';
 import { extname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { parseEnv } from 'node:util';
 import { isAllowed } from './access.js';
 import { openHistory } from './history.js';
 import { findIcons } from './icons.js';
 import { createLayout } from './layout.js';
 import { createLive } from './live.js';
 import { tools as makeTools } from './fetching.js';
-import { art } from './widgets/plex.js';
+import { photo } from './widgets/plex.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const DATA = process.env.DASHY_DATA || join(ROOT, 'data');
 mkdirSync(DATA, { recursive: true });
 const settings = join(DATA, 'settings.env');
 if (!existsSync(settings)) copyFileSync(join(ROOT, 'settings.example.env'), settings);
-process.loadEnvFile(settings);
-const env = process.env;
+const env = { ...process.env };
+// Every widget reads from this one object, so new settings work as soon as they are in it.
+function readSettings() {
+  const now = parseEnv(readFileSync(settings, 'utf8'));
+  for (const name of Object.keys(env)) if (!(name in process.env) && !(name in now)) delete env[name];
+  for (const [name, value] of Object.entries(now)) if (!(name in process.env)) env[name] = value;
+}
+readSettings();
 
 const own = join(DATA, 'config.js');
 const { default: config } = await import(pathToFileURL(existsSync(own) ? own : join(ROOT, 'config.js')));
@@ -48,8 +55,11 @@ const base = `/a/${version}`;
 const values = {
   title: config.title, base,
   preload: [...files.keys()].filter((f) => f.endsWith('.js')).map((f) => `<link rel="modulepreload" href="${base}/${f}">`).join(''),
-  layout: JSON.stringify({ ...layout.forBrowser(), icons: await findIcons(layout.icons, join(ROOT, 'web/icons'), join(DATA, 'icons')) }).replace(/</g, '\\u003c'),
 };
+const drawn = { ...layout.forBrowser(), icons: await findIcons(layout.icons, join(ROOT, 'web/icons'), join(DATA, 'icons')) };
+// An open page that hears another edition than its own loads itself again: after an update, or a change of config.js.
+const edition = createHash('sha256').update(version).update(JSON.stringify(drawn)).digest('hex').slice(0, 10);
+values.layout = JSON.stringify({ ...drawn, edition }).replace(/</g, '\\u003c');
 const page = readFileSync(join(ROOT, 'web/index.html'), 'utf8').replace(/\{\{(\w+)\}\}/g, (_, name) => values[name]);
 
 const server = http.createServer(async (request, response) => {
@@ -66,11 +76,12 @@ const server = http.createServer(async (request, response) => {
     if (request.method !== 'GET' && request.method !== 'HEAD') return answer(405, 'GET only');
     if (pathname === '/api/live') {
       response.writeHead(200, { ...SAFE, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+      response.write(`event: edition\ndata: ${edition}\n\n`);
       return live.watch(response, (searchParams.get('keys') ?? '').split(','), searchParams.has('demo'));
     }
-    if (pathname === '/api/plex/art') {
-      const picture = await art(tools, searchParams.get('server') ?? '', searchParams.get('path') ?? '');
-      return picture ? answer(200, picture.body, { 'Content-Type': picture.type, 'Cache-Control': 'private, max-age=604800, immutable' }) : answer(404, 'No picture');
+    if (pathname === '/api/plex/photo') {
+      const picture = await photo(tools, searchParams.get('user') ?? '');
+      return picture ? answer(200, picture.body, { 'Content-Type': picture.type, 'Cache-Control': 'private, max-age=86400' }) : answer(404, 'No picture');
     }
     if (pathname.startsWith('/api/')) return answer(404, 'Not found');
     const file = pathname.startsWith(`${base}/`) ? pathname.slice(base.length + 1) : `static${pathname}`;
@@ -88,6 +99,31 @@ const server = http.createServer(async (request, response) => {
 const port = Number(env.PORT) || 8790;
 server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use` : error); process.exit(1); });
 server.listen(port, env.HOST || '0.0.0.0', () => { console.log(`Dashy is on http://localhost:${port}  (settings: ${settings})`); live.start(); });
+
+// Saving settings.env or config.js is enough. Most settings work at once; the rest needs a new start, which systemd gives.
+const place = () => `${env.HOST} ${env.PORT}`;
+function startAgain(why) {
+  if (!process.env.INVOCATION_ID) return console.log(`${why}: start Dashy again to use it`); // not started by systemd
+  console.log(`${why}: starting again`);
+  history.close();
+  process.exit(0);
+}
+const onSave = (path, use) => watchFile(path, { interval: 2000 }, async (now, before) => {
+  if (!now.mtimeMs && !before.mtimeMs) return; // still not there
+  try { await use(Boolean(now.mtimeMs)); } catch (error) { console.error(`${path} has a mistake, so the old one stays in use:`, error.message); }
+});
+onSave(settings, (there) => {
+  if (!there) return; // an editor may be in the middle of saving
+  const old = place();
+  readSettings();
+  if (place() !== old) return startAgain('Another port or address');
+  console.log('New settings are in use');
+  live.again();
+});
+onSave(own, async (there) => {
+  if (there) createLayout((await import(`${pathToFileURL(own)}?${Date.now()}`)).default); // only to see whether it works
+  startAgain('Another config.js');
+});
 
 process.on('unhandledRejection', (error) => console.error('Unexpected:', error));
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { history.close(); process.exit(0); });

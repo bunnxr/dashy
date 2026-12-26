@@ -215,8 +215,7 @@ install() {
   say ""
   if [ -n "$updating" ]; then say "Dashy is up to date. Your settings and history are kept."; fi
   say "Dashy is on http://${address:-localhost}:$port and starts with the machine."
-  say "Settings:  nano $dir/settings.env"
-  say "Restart:   systemctl restart dashy"
+  say "Settings:  nano $dir/settings.env   (used as soon as you save it)"
   say "Log:       journalctl -u dashy -f"
   if [ -n "$claude" ] && ! as_user "$claude" auth status </dev/null >/dev/null 2>&1; then
     say ""
