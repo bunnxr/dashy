@@ -72,7 +72,8 @@ find_claude() {
   claude=$home/.local/bin/claude
   if runs "$claude"; then return 0; fi
   claude=$(command -v claude || true)
-  if [ -n "$claude" ] && ! runs "$claude"; then claude=; fi
+  # Not one in the home folder of somebody else: Dashy may be root, and that person could change it.
+  case $claude in "$home"/*|/usr/*|/opt/*) runs "$claude" || claude= ;; *) claude= ;; esac
 }
 get_claude() {
   find_claude
@@ -236,6 +237,9 @@ prepare() {
   fi
   home=$(getent passwd "$user" | cut -d: -f6)
   [ -d "$home" ] || die "$user has no home folder."
+  # After "su" or "sudo", these can still be those of another user. Claude Code would then be installed and logged in over there.
+  export HOME="$home"
+  unset CLAUDE_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
   dir=$home/dashy
   new_path=
   command -v systemctl >/dev/null || die "This needs a Linux with systemd."
