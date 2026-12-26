@@ -110,8 +110,8 @@ claude_in_path() {
   fi
 }
 
-# Asks what Dashy asks. That is Claude Code's own command and uses nothing of the plan.
-shows_limits() { (cd /tmp && as_user "$claude" -p /usage --output-format json --no-session-persistence --model haiku </dev/null 2>/dev/null) | grep -q '% used'; }
+# Asks what Dashy asks, and finds Claude Code the way the service does. That is Claude Code's own command and uses nothing of the plan.
+shows_limits() { (cd /tmp && as_user env -i HOME="$home" PATH="$service_path" claude -p /usage --output-format json --no-session-persistence --model haiku </dev/null 2>/dev/null) | grep -q '% used'; }
 
 # Dashy already runs by now, so stopping here with Ctrl+C breaks nothing. This script itself comes in through the pipe, so the
 # keyboard has to be asked for by name.
@@ -176,7 +176,14 @@ connect_proxmox() {
   set_setting PROXMOX_SELF_SIGNED 1
 }
 
+# Where the service looks for programs. Claude Code may be in a folder that only the owner's own shell knows, such as npm's.
+find_path() {
+  service_path=$home/.local/bin:/usr/local/bin:/usr/bin:/bin
+  case $claude in /*) service_path=${claude%/*}:$service_path ;; esac
+}
+
 make_service() {
+  find_path
   # Some containers do not allow these. On a real machine they keep Dashy away from the system's own files.
   limits=
   if ! systemd-detect-virt -cq; then
@@ -198,7 +205,7 @@ User=$user
 WorkingDirectory=$dir
 Environment=DASHY_DATA=$dir
 Environment=HOME=$home
-Environment=PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=$service_path
 ExecStart=$node --disable-warning=ExperimentalWarning $dir/app/server/main.js
 Restart=always
 RestartSec=3
