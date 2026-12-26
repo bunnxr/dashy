@@ -91,6 +91,14 @@ export function createLive({ layout, tools, history }) {
       for (const [key, entry] of entries) if (kindOf(key).home || entry.needs || entry.error) entry.tried = 0;
       look();
     },
+    // Something happened at this kind of source: ask it now.
+    soon(type) {
+      for (const key of layout.keys) {
+        if (layout.find(key).widget.type !== type) continue;
+        if (running.has(key)) setTimeout(() => this.soon(type), 200);
+        else load(key);
+      }
+    },
     refresh(asked) {
       for (const key of new Set(asked)) if (layout.find(key) && Date.now() - (entries.get(key)?.tried ?? 0) > 5000) load(key);
     },

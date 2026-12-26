@@ -66,15 +66,39 @@ get_node() {
   recent "$node" || die "Node does not run here."
 }
 
+# One that is there but does not run, after a download that broke off, counts as missing.
+runs() { as_user "$1" --version </dev/null >/dev/null 2>&1; }
 find_claude() {
-  if [ -x "$home/.local/bin/claude" ]; then claude=$home/.local/bin/claude; else claude=$(command -v claude || true); fi
+  claude=$home/.local/bin/claude
+  if runs "$claude"; then return 0; fi
+  claude=$(command -v claude || true)
+  if [ -n "$claude" ] && ! runs "$claude"; then claude=; fi
 }
 get_claude() {
   find_claude
   [ -z "$claude" ] || return 0
   say "Installing Claude Code..."
-  as_user bash -c 'set -o pipefail; cd; curl -fsSL https://claude.ai/install.sh | bash' </dev/null || say "Claude Code could not be installed. Everything else works without it."
+  as_user bash -c 'set -o pipefail; cd; curl -fsSL https://claude.ai/install.sh | CLAUDE_INSTALL_ALLOW_SUDO=1 bash' </dev/null || true
   find_claude
+  [ -z "$claude" ] || return 0
+  say "That did not work. Trying it without its own installer..."
+  copy_claude || say "Claude Code could not be downloaded."
+  find_claude
+}
+
+# The same program from the same place, only put there by hand: its own installer needs a lot of free memory.
+copy_claude() {
+  case $(uname -m) in x86_64) kind=x64 ;; aarch64) kind=arm64 ;; *) return 1 ;; esac
+  from=https://downloads.claude.ai/claude-code-releases
+  version=$(curl -fsSL "$from/latest") || return 1
+  case $version in *[!0-9a-zA-Z.-]*|'') return 1 ;; esac
+  sum=$(curl -fsSL "$from/$version/manifest.json" | tr -d ' \n\r\t' | grep -oE "\"linux-$kind\":\{[^{}]*\}" | grep -oE '"checksum":"[a-f0-9]{64}"' | grep -oE '[a-f0-9]{64}') || return 1
+  # Not in /tmp: that may be in memory.
+  as_user curl -fsSL "$from/$version/linux-$kind/claude" -o "$dir/claude.new" &&
+    printf '%s  %s\n' "$sum" "$dir/claude.new" | as_user sha256sum -c - >/dev/null &&
+    as_user chmod 755 "$dir/claude.new" && as_user mkdir -p "$home/.local/bin" && as_user mv -f "$dir/claude.new" "$home/.local/bin/claude" && return 0
+  as_user rm -f "$dir/claude.new"
+  return 1
 }
 
 # So that typing "claude" works: a new shell does not look in ~/.local/bin by itself.
@@ -86,31 +110,33 @@ claude_in_path() {
   fi
 }
 
+# Asks what Dashy asks. That is Claude Code's own command and uses nothing of the plan.
+shows_limits() { (cd /tmp && as_user "$claude" -p /usage --output-format json --no-session-persistence --model haiku </dev/null 2>/dev/null) | grep -q '% used'; }
+
 # Dashy already runs by now, so stopping here with Ctrl+C breaks nothing. This script itself comes in through the pipe, so the
 # keyboard has to be asked for by name.
 login_claude() {
   if [ -z "$claude" ]; then
     say ""
     say "Claude Code is NOT installed, so there are no Claude limits. What went wrong is above, after \"Installing Claude Code\"."
-    say "Try it on its own with:  curl -fsSL https://claude.ai/install.sh | bash   and then run this again."
+    say "Everything else works. Run this again to try again."
     return 0
   fi
-  if as_user "$claude" auth status </dev/null >/dev/null 2>&1; then return 0; fi
-  say ""
-  if (: </dev/tty) 2>/dev/null; then
-    say "One thing left, for the Claude limits: log in to Claude. Ctrl+C skips it."
-    if as_user "$claude" auth login </dev/tty >/dev/tty 2>&1 && as_user "$claude" auth status </dev/null >/dev/null 2>&1; then say "Logged in."; return 0; fi
-    say "Not logged in. Everything else works. To try again, as $user:"
-  else
-    say "One thing left, for the Claude limits: log in to Claude, as $user:"
+  if ! as_user "$claude" auth status </dev/null >/dev/null 2>&1; then
+    say ""
+    if ! (: </dev/tty) 2>/dev/null; then say "One thing left, for the Claude limits: log in to Claude, as $user:  $claude auth login"; return 0; fi
+    say "One thing left, for the Claude limits: log in to Claude. Open the link on any device. Ctrl+C skips it."
+    as_user "$claude" auth login </dev/tty >/dev/tty 2>&1 || true
+    if ! as_user "$claude" auth status </dev/null >/dev/null 2>&1; then say "Not logged in. Everything else works. To try again, run this again."; return 0; fi
   fi
-  say "  $claude auth login"
+  if shows_limits; then say "Claude:    logged in, and the limits work"
+  else say "Claude:    logged in, but it shows no limits yet. To see why, as $user:  $claude -p /usage"; fi
 }
 
 # On a Proxmox host Claude Code is only there for its /usage, so all its tools are switched off, for every user. Only root can
 # change that. Other machines are left alone: somebody may work with Claude Code there.
 lock_claude() {
-  [ -d /etc/pve ] && [ -n "$claude" ] || return 0
+  [ -d /etc/pve ] || return 0
   rules=/etc/claude-code
   as_root mkdir -p "$rules/managed-settings.d"
   # Other files there are added up with this one. Without the main file it is not certain that the folder is read.
@@ -171,12 +197,15 @@ Wants=network-online.target
 User=$user
 WorkingDirectory=$dir
 Environment=DASHY_DATA=$dir
+Environment=HOME=$home
 Environment=PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=$node --disable-warning=ExperimentalWarning $dir/app/server/main.js
 Restart=always
 RestartSec=3
 # Guests go first: Dashy gives way when the machine is busy or out of memory.
 Nice=5
+# Port 80, for http://dashy.local, also when this is not root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 OOMScoreAdjust=500
 NoNewPrivileges=yes
 $limits
@@ -225,9 +254,9 @@ install() {
   as_user chmod 600 "$dir/settings.env"
   new_settings
   connect_proxmox
+  lock_claude
   get_claude
   claude_in_path
-  lock_claude
   if [ -n "$claude" ]; then set_setting CLAUDE_USAGE 1; fi
   make_service
 
@@ -247,7 +276,14 @@ install() {
   say ""
   if [ -n "$updating" ]; then say "Dashy is up to date. Your settings and history are kept."; fi
   say "Dashy is on http://${address:-localhost}:$port and starts with the machine."
+  local_name=$(setting LOCAL_NAME); local_name=${local_name:-dashy}; local_name=${local_name%.local}.local
+  if [ "$local_name" != off.local ] && [ "$host" != 127.0.0.1 ] && [ "$(setting HOST)" != localhost ]; then
+    # Another program may have port 80. Then the number is needed.
+    if curl -fs -m 5 -H "Host: $local_name" "http://$host/" 2>/dev/null | grep -q 'id="layout"'; then say "At home:   http://$local_name"
+    else say "At home:   http://$local_name:$port   (something else here uses port 80)"; fi
+  fi
   say "Settings:  nano $dir/settings.env   (used as soon as you save it)"
+  if [ -n "$(setting PLEX_WEBHOOK)" ]; then say "Plex:      webhook https://<your tunnel address>/plex/$(setting PLEX_WEBHOOK)"; fi
   say "Log:       journalctl -u dashy -f"
   login_claude
   if [ -n "$new_path" ]; then say ""; say "The command \"claude\" works in a new terminal, or here after:  source ~/.bashrc"; fi

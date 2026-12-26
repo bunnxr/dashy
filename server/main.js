@@ -3,8 +3,9 @@
 //   GET  /a/<version>/...          its scripts, styles and font (kept by the browser until they change)
 //   GET  /api/live?keys=a,b        an open stream: each widget's data now, and again whenever it changes
 //   POST /api/refresh?keys=a,b     ask the sources again now
+//   POST /plex/<PLEX_WEBHOOK>      Plex says that somebody plays, pauses or stops. The only thing that needs no login from outside
 //   GET  /api/plex/photo?user=     a Plex account's picture
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, watchFile } from 'node:fs';
 import http from 'node:http';
 import { extname, join } from 'node:path';
@@ -15,8 +16,9 @@ import { openHistory } from './history.js';
 import { findIcons } from './icons.js';
 import { createLayout } from './layout.js';
 import { createLive } from './live.js';
+import { announce, localName } from './local-name.js';
 import { tools as makeTools } from './fetching.js';
-import { photo } from './widgets/plex.js';
+import { hear, photo } from './widgets/plex.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const DATA = process.env.DASHY_DATA || join(ROOT, 'data');
@@ -62,10 +64,33 @@ const edition = createHash('sha256').update(version).update(JSON.stringify(drawn
 values.layout = JSON.stringify({ ...drawn, edition }).replace(/</g, '\\u003c');
 const page = readFileSync(join(ROOT, 'web/index.html'), 'utf8').replace(/\{\{(\w+)\}\}/g, (_, name) => values[name]);
 
-const server = http.createServer(async (request, response) => {
+const digest = (text) => createHash('sha256').update(text).digest();
+const isHook = (request, pathname) => request.method === 'POST' && env.PLEX_WEBHOOK?.length >= 16 && pathname.startsWith('/plex/')
+  && timingSafeEqual(digest(pathname.slice(6)), digest(env.PLEX_WEBHOOK));
+
+// Plex sends a form: the message, and sometimes a picture that is not used.
+async function readHook(request) {
+  const parts = [];
+  let size = 0;
+  for await (const part of request) {
+    if ((size += part.length) > 5e6) throw new Error('too big');
+    parts.push(part);
+  }
+  const form = await new Response(Buffer.concat(parts), { headers: { 'Content-Type': request.headers['content-type'] ?? '' } }).formData();
+  return JSON.parse(form.get('payload'));
+}
+
+async function handle(request, response) {
   const answer = (status, body, headers) => response.writeHead(status, { 'Cache-Control': 'no-store', ...SAFE, ...headers }).end(body);
   try {
     const { pathname, searchParams } = new URL(request.url, 'http://x');
+    if (isHook(request, pathname)) {
+      const message = await readHook(request).catch(() => null);
+      if (!message) return answer(400, 'Not from Plex');
+      answer(200, 'Thanks');
+      if (await hear(tools, message)) live.soon('plex');
+      return;
+    }
     if (!(await isAllowed(request, env))) return answer(403, 'Not logged in');
     if (pathname === '/api/refresh' && request.method === 'POST') {
       // Another website cannot send this header without asking first, and is never allowed to.
@@ -94,14 +119,26 @@ const server = http.createServer(async (request, response) => {
     console.error(request.url, error);
     if (!response.headersSent) answer(500, 'Something went wrong. See the log.');
   }
-});
+}
 
+const server = http.createServer(handle);
 const port = Number(env.PORT) || 8790;
 server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use` : error); process.exit(1); });
 server.listen(port, env.HOST || '0.0.0.0', () => { console.log(`Dashy is on http://localhost:${port}  (settings: ${settings})`); live.start(); });
 
+// http://dashy.local, without a number behind it: that is port 80. If something else has that port, the name works with the number.
+const name = localName(env);
+if (name) {
+  announce(name, env.HOST);
+  if (port !== 80) {
+    http.createServer(handle)
+      .on('error', (error) => console.log(`Port 80 cannot be used (${error.code}), so it is http://${name}:${port}`))
+      .listen(80, env.HOST || '0.0.0.0', () => console.log(`Dashy is on http://${name}`));
+  }
+}
+
 // Saving settings.env or config.js is enough. Most settings work at once; the rest needs a new start, which systemd gives.
-const place = () => `${env.HOST} ${env.PORT}`;
+const place = () => `${env.HOST} ${env.PORT} ${env.LOCAL_NAME}`;
 function startAgain(why) {
   if (!process.env.INVOCATION_ID) return console.log(`${why}: start Dashy again to use it`); // not started by systemd
   console.log(`${why}: starting again`);
@@ -116,7 +153,7 @@ onSave(settings, (there) => {
   if (!there) return; // an editor may be in the middle of saving
   const old = place();
   readSettings();
-  if (place() !== old) return startAgain('Another port or address');
+  if (place() !== old) return startAgain('Another port, address or name');
   console.log('New settings are in use');
   live.again();
 });

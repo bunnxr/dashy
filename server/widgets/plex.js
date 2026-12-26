@@ -1,8 +1,11 @@
 // What each Plex account is watching right now. Every setting that ends in _PLEX_API is an account:
 //   BUNNXR_PLEX_API=token   and, only if its server is not found by itself, BUNNXR_PLEX_URL=http://192.168.1.10:32400
 // The server may be somebody else's. Plex tells only a server's owner what is being played, but every account may see
-// how far it is in what it watches: when that moves, it is being watched.
+// how far it is in what it watches: when that moves, it is being watched. That is slow and a guess. Better, in this order:
+//   TAUTULLI_URL   the owner's Tautulli, where the accounts may look as guests: exact, within seconds (server/tautulli.js)
+//   PLEX_WEBHOOK   the server says at once when an account plays, pauses and stops. Needs Plex Pass
 import { NeedsSetup, webLink } from '../fetching.js';
+import { playing } from '../tautulli.js';
 export const every = 3;
 export const always = 30; // so the answer is already there when a page opens
 export const home = true;
@@ -27,19 +30,25 @@ export function accountsOf(env) {
   return all.filter((a, i) => all.findIndex((b) => b.token === a.token) === i);
 }
 
+const askPlex = ({ json }, { setting, token }, path) => json(PLEX + path, { headers: headers(token) }).catch((error) => {
+  throw error.status === 401 ? new Error(`Plex did not accept ${setting}`) : error;
+});
+
+async function whoIs(tools, account) {
+  const user = await askPlex(tools, account, '/user');
+  return { id: String(user.id), name: user.friendlyName || user.title || user.username, photo: user.thumb, names: [user.username, user.title, user.friendlyName, user.email].filter(Boolean).map((n) => n.toLowerCase()) };
+}
+
 // Who the account is, and the servers it may use: its own and the ones shared with it.
-export async function find({ json }, { setting, token, url }) {
-  const ask = (path) => json(PLEX + path, { headers: headers(token) }).catch((error) => {
-    throw error.status === 401 ? new Error(`Plex did not accept ${setting}`) : error;
-  });
-  const user = await ask('/user');
-  const me = { id: String(user.id), name: user.friendlyName || user.title || user.username, photo: user.thumb };
+export async function find(tools, account) {
+  const { setting, token, url } = account;
+  const me = await whoIs(tools, account);
   if (url) {
     if (!webLink(url)) return { me, servers: [], error: `The address for ${setting} should start with http://` };
     return { me, servers: [{ id: url, owned: false, address: url, token }] };
   }
-  const devices = (await ask('/resources?includeHttps=1&includeRelay=1')).filter((d) => d.provides?.split(',').includes('server') && d.accessToken);
-  const servers = (await Promise.all(devices.map((device) => connect(json, device)))).filter(Boolean);
+  const devices = (await askPlex(tools, account, '/resources?includeHttps=1&includeRelay=1')).filter((d) => d.provides?.split(',').includes('server') && d.accessToken);
+  const servers = (await Promise.all(devices.map((device) => connect(tools.json, device)))).filter(Boolean);
   return { me, servers, error: servers.length ? null : devices.length ? 'The Plex server could not be reached' : 'No Plex server is shared with this account' };
 }
 
@@ -107,18 +116,91 @@ async function watching(tools, server, me) {
   return newest;
 }
 
+// ---- Webhooks ----
+
+const told = new Map(); // account id -> what the last webhook said: { title, ..., paused, at } or null after a stop
+const FORGET = 3 * 3600e3; // a pause this long is a stop that never arrived
+
+const avatar = (url) => url?.match(/users\/([^/?]+)/)?.[1];
+const same = (me, account) => String(account.id) === me.id || (avatar(me.photo) && avatar(me.photo) === avatar(account.thumb)) || (account.title && me.names.includes(account.title.toLowerCase()));
+
+// One message from Plex. Returns whether it changed anything.
+export async function hear({ json }, { event, Account: account, Server: from, Metadata: item }) {
+  if (!account || !item || !/^media\.(play|pause|resume|stop|scrobble)$/.test(event)) return false;
+  const state = [...found.values()].find(({ me }) => me && same(me, account));
+  if (!state) { console.log(`Plex webhook: ${event} from an account without a token here`); return false; }
+  console.log(`Plex webhook: ${event} from ${state.me.name}`);
+  if (event === 'media.stop') { told.set(state.me.id, null); return true; }
+  const now = { ...nameOf(item), ...progress(item), paused: event === 'media.pause', at: Date.now() };
+  const before = told.get(state.me.id);
+  if (before?.key === item.ratingKey) { // what this message leaves out is known from the last one
+    now.length ||= before.length;
+    if (item.viewOffset == null) now.position = current(before).position;
+  }
+  told.set(state.me.id, Object.assign(now, { key: item.ratingKey }));
+  const server = state.servers?.find((s) => s.id === from?.uuid);
+  if (server && (!now.length || (item.viewOffset == null && !before))) {
+    const whole = await json(new URL(`/library/metadata/${encodeURIComponent(item.ratingKey)}`, server.address), { headers: headers(server.token), timeout: 5000 }).then((r) => r.MediaContainer?.Metadata?.[0], () => null);
+    now.length ||= whole?.duration ?? 0;
+    if (item.viewOffset == null && !before) now.position = whole?.viewOffset ?? 0;
+  }
+  return true;
+}
+
+// While it plays, the position moves with the clock.
+function current({ key, at, ...now }) {
+  const gone = Date.now() - at;
+  if (now.paused) return gone > FORGET ? null : now;
+  if (gone > (now.length ? now.length - now.position + 120e3 : FORGET)) return null; // it is over, and the stop never arrived
+  return { ...now, position: now.length ? Math.min(now.length, now.position + gone) : now.position };
+}
+
+// The last word on what is wrong with Tautulli, so the log says it once and not every 3 seconds.
+const notes = new Map();
+function note(account, text) {
+  if (text && notes.get(account.token) !== text) console.log(`${account.setting}: ${text}`);
+  notes.set(account.token, text);
+}
+
+const cardOf = (account, me) => ({ id: me?.id, name: account.name ?? me?.name ?? 'Plex', photo: Boolean(me?.photo) });
+
+// From Tautulli. Then only the name and photo come from Plex, and no server is looked for.
+async function lookThere(tools, account) {
+  const known = found.get(account.token);
+  const [now] = await Promise.all([
+    playing(tools, account.token),
+    known?.me || Date.now() - (known?.at ?? 0) < AGAIN || whoIs(tools, account).then((me) => ({ me }), () => ({ error: 'Plex did not answer' })).then((who) => found.set(account.token, { at: Date.now(), ...who })),
+  ]);
+  const { item, ...rest } = now ?? {};
+  return { ...cardOf(account, found.get(account.token)?.me), title: null, ...(item && nameOf(item)), ...rest, error: null };
+}
+
 async function look(tools, account) {
+  if (!tools.env.TAUTULLI_URL) return guess(tools, account);
+  try {
+    const card = await lookThere(tools, account);
+    note(account, null);
+    return card;
+  } catch (error) {
+    note(account, error.message);
+    return { ...(await guess(tools, account)), note: error.message };
+  }
+}
+
+async function guess(tools, account) {
   let state = found.get(account.token);
-  if (!state || (state.error && Date.now() - state.at > AGAIN)) {
+  if (!state?.servers || (state.error && Date.now() - state.at > AGAIN)) {
     state = { at: Date.now(), ...(await find(tools, account).catch((error) => ({ me: state?.me, servers: [], error: error.message }))) };
     found.set(account.token, state);
   }
   const { me, servers } = state;
+  const card = cardOf(account, me);
+  if (told.has(me?.id)) return { ...card, title: null, ...(told.get(me.id) && current(told.get(me.id))), error: null };
   const results = await Promise.allSettled(servers.map((server) => watching(tools, server, me)));
   if (servers.length) state.error = results.every((r) => r.status === 'rejected') ? 'The Plex server did not answer' : null;
   const [now] = results.flatMap((r) => r.value ?? []).sort((a, b) => b.at - a.at);
   const { at, ...watched } = now ?? { title: null };
-  return { id: me?.id, name: account.name ?? me?.name ?? 'Plex', photo: Boolean(me?.photo), ...watched, error: state.error };
+  return { ...card, ...watched, error: state.error };
 }
 
 export async function load(tools) {
