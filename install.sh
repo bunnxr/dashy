@@ -1,0 +1,205 @@
+#!/bin/sh
+# Installs Dashy on a Proxmox host or any other Debian-like Linux with systemd, or updates it:
+#   curl -fsSL https://raw.githubusercontent.com/bunnxr/dashy/main/install.sh | sh
+# Takes it away again, but keeps the settings and the history:
+#   curl -fsSL https://raw.githubusercontent.com/bunnxr/dashy/main/install.sh | sh -s uninstall
+#
+# Everything is in the home folder of whoever runs this, in ~/dashy: settings.env, dashy.db (the history), app/, and node/ if the
+# system has no recent Node. Outside it there is only /etc/systemd/system/dashy.service, Claude Code in ~/.local, curl if it was
+# missing, and on Proxmox a user that can only look. Nothing is upgraded.
+set -eu
+
+say() { printf '%s\n' "$*"; }
+die() { say "$*" >&2; exit 1; }
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+as_user() { if [ "$(id -un)" = "$user" ]; then "$@"; else runuser -u "$user" -- env HOME="$home" "$@"; fi; }
+recent() { as_user "$1" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 13) ? 0 : 1)' 2>/dev/null; }
+
+setting() { sed -n "s/^$1=//p" "$dir/settings.env" | tail -n 1; }
+# Switches a setting on, unless it already has a value.
+set_setting() {
+  [ -z "$(setting "$1")" ] || return 0
+  if grep -q "^# *$1=" "$dir/settings.env"; then as_user sed -i "s|^# *$1=.*|$1=$2|" "$dir/settings.env"
+  else printf '%s=%s\n' "$1" "$2" | as_user tee -a "$dir/settings.env" >/dev/null; fi
+}
+
+answers() {
+  port=$(setting PORT); port=${port:-8790}
+  host=$(setting HOST); case $host in ''|0.0.0.0) host=localhost ;; esac
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    sleep 1
+    if curl -fs -o /dev/null "http://$host:$port/"; then return 0; fi
+  done
+  return 1
+}
+
+get_packages() {
+  missing=
+  command -v curl >/dev/null || missing="$missing curl"
+  [ -e /etc/ssl/certs/ca-certificates.crt ] || missing="$missing ca-certificates"
+  [ -n "$missing" ] || return 0
+  command -v apt-get >/dev/null || die "Install these first:$missing"
+  say "Installing$missing..."
+  # Proxmox without a subscription cannot read one of its own lists. The rest is still updated, so that is no reason to stop.
+  as_root apt-get update -q </dev/null || say "Not every package list could be updated. Going on."
+  as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends --no-upgrade --no-remove $missing </dev/null || die "Could not install$missing."
+}
+
+get_node() {
+  system=$(command -v node || true)
+  if recent "$dir/node/bin/node"; then node=$dir/node/bin/node; return; fi
+  if [ -n "$system" ] && recent "$system"; then node=$system; return; fi
+  say "Getting Node..."
+  case $(uname -m) in x86_64) kind=x64 ;; aarch64) kind=arm64 ;; *) die "No Node for $(uname -m)." ;; esac
+  from=https://nodejs.org/dist/latest-v24.x
+  line=$(curl -fsSL "$from/SHASUMS256.txt" | grep "linux-$kind\.tar\.gz\$") || die "Could not reach nodejs.org."
+  name=${line##* }
+  as_user curl -fsSL "$from/$name" -o "$temp/$name"
+  (cd "$temp" && printf '%s\n' "$line" | sha256sum -c - >/dev/null) || die "The Node download is damaged. Try again."
+  as_user rm -rf "$dir/node"; as_user mkdir -p "$dir/node"
+  as_user tar -xzf "$temp/$name" -C "$dir/node" --strip-components=1 --no-same-owner
+  node=$dir/node/bin/node
+  recent "$node" || die "Node does not run here."
+}
+
+find_claude() {
+  if [ -x "$home/.local/bin/claude" ]; then claude=$home/.local/bin/claude; else claude=$(command -v claude || true); fi
+}
+get_claude() {
+  find_claude
+  [ -z "$claude" ] || return 0
+  say "Installing Claude Code..."
+  as_user bash -c 'set -o pipefail; cd; curl -fsSL https://claude.ai/install.sh | bash' </dev/null || say "Claude Code could not be installed. Everything else works without it."
+  find_claude
+}
+
+# A user for Dashy that can look at everything and change nothing. Its token goes straight into the settings.
+connect_proxmox() {
+  [ -d /etc/pve ] && command -v pveum >/dev/null || return 0
+  [ -z "$(setting PROXMOX_TOKEN)" ] || return 0
+  say "Connecting to Proxmox..."
+  as_root pveum user token delete dashy@pve dashy >/dev/null 2>&1 || true # from an earlier time: its secret cannot be read again
+  as_root pveum user add dashy@pve --comment "Dashy, can only look" >/dev/null 2>&1 || true # it may be there already
+  secret=$(as_root pveum acl modify / --users dashy@pve --roles PVEAuditor >/dev/null &&
+    as_root pveum user token add dashy@pve dashy --privsep 0 --output-format json | grep -oE '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}' | head -n 1) || secret=
+  if [ -z "$secret" ]; then say "Proxmox gave no token. Dashy shows this machine's own numbers without its guests until you run this again."; return 0; fi
+  set_setting PROXMOX_TOKEN "dashy@pve!dashy=$secret"
+  set_setting PROXMOX_URL https://127.0.0.1:8006
+  set_setting PROXMOX_SELF_SIGNED 1
+}
+
+make_service() {
+  # Some containers do not allow these. On a real machine they keep Dashy away from the system's own files.
+  limits=
+  if ! systemd-detect-virt -cq; then
+    limits='ProtectSystem=full
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes'
+  fi
+  as_root tee /etc/systemd/system/dashy.service >/dev/null <<UNIT
+[Unit]
+Description=Dashy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$user
+WorkingDirectory=$dir
+Environment=DASHY_DATA=$dir
+Environment=PATH=$home/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=$node --disable-warning=ExperimentalWarning $dir/app/server/main.js
+Restart=always
+RestartSec=3
+# Guests go first: Dashy gives way when the machine is busy or out of memory.
+Nice=5
+OOMScoreAdjust=500
+NoNewPrivileges=yes
+$limits
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  as_root systemctl daemon-reload
+  as_root systemctl enable dashy >/dev/null 2>&1
+}
+
+prepare() {
+  PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
+  user=$(id -un)
+  if [ "$user" = root ]; then user=${SUDO_USER:-root}; else command -v sudo >/dev/null || die "Run this as root, or install sudo."; fi
+  home=$(getent passwd "$user" | cut -d: -f6)
+  [ -d "$home" ] || die "$user has no home folder."
+  dir=$home/dashy
+  command -v systemctl >/dev/null || die "This needs a Linux with systemd."
+  cd /
+}
+
+install() {
+  prepare
+  if [ -d "$dir" ] && [ ! -d "$dir/app" ] && [ ! -f "$dir/settings.env" ] && [ -n "$(ls -A "$dir")" ]; then die "$dir already exists and is not from Dashy."; fi
+  as_user mkdir -p "$dir"; as_user chmod 700 "$dir"
+  temp=$(as_user mktemp -d); trap 'rm -rf "$temp"' EXIT
+  get_packages
+  get_node
+
+  say "Getting Dashy..."
+  as_user rm -rf "$dir/app.new"; as_user mkdir "$dir/app.new"
+  as_user curl -fsSL "${DASHY_URL:-https://codeload.github.com/bunnxr/dashy/tar.gz/refs/heads/main}" -o "$temp/app.tar.gz" || die "Could not download Dashy."
+  as_user tar -xzf "$temp/app.tar.gz" -C "$dir/app.new" --strip-components=1 --no-same-owner
+  [ -f "$dir/app.new/server/main.js" ] || die "That download is not Dashy."
+
+  [ -f "$dir/settings.env" ] || as_user cp "$dir/app.new/settings.example.env" "$dir/settings.env"
+  as_user chmod 600 "$dir/settings.env"
+  connect_proxmox
+  get_claude
+  if [ -n "$claude" ]; then set_setting CLAUDE_USAGE 1; fi
+  make_service
+
+  as_user rm -rf "$dir/app.old"
+  if [ -d "$dir/app" ]; then as_user mv "$dir/app" "$dir/app.old"; fi
+  as_user mv "$dir/app.new" "$dir/app"
+  as_root systemctl restart dashy
+  if ! answers; then
+    as_root journalctl -u dashy -n 20 --no-pager || true
+    [ -d "$dir/app.old" ] || die "Dashy did not start. The log is above."
+    as_user rm -rf "$dir/app"; as_user mv "$dir/app.old" "$dir/app"
+    as_root systemctl restart dashy
+    die "The new version did not start, so the old one is back. The log is above."
+  fi
+
+  address=$(hostname -I 2>/dev/null | awk '{print $1}')
+  say ""
+  say "Dashy is on http://${address:-localhost}:$port and starts with the machine."
+  say "Settings:  nano $dir/settings.env"
+  say "Restart:   systemctl restart dashy"
+  say "Log:       journalctl -u dashy -f"
+  if [ -n "$claude" ] && ! as_user "$claude" auth status </dev/null >/dev/null 2>&1; then
+    say ""
+    say "One thing left, for the Claude limits: log in once as $user with"
+    say "  $claude auth login"
+  fi
+}
+
+uninstall() {
+  prepare
+  as_root systemctl disable --now dashy >/dev/null 2>&1 || true
+  as_root rm -f /etc/systemd/system/dashy.service
+  as_root systemctl daemon-reload
+  as_user rm -rf "$dir/app" "$dir/app.old" "$dir/app.new" "$dir/node"
+  if [ -d /etc/pve ] && command -v pveum >/dev/null; then
+    as_root pveum user delete dashy@pve >/dev/null 2>&1 || true
+    # that token is gone now; a new install makes a new one
+    if [ -f "$dir/settings.env" ]; then as_user sed -i 's/^PROXMOX_TOKEN=dashy@pve!.*/# PROXMOX_TOKEN=/' "$dir/settings.env"; fi
+  fi
+  say "Dashy is gone. Your settings and history are still in $dir, and Claude Code is still installed."
+}
+
+# Called on the last lines, so a download that stops halfway does nothing.
+case ${1:-install} in
+  install) install ;;
+  uninstall) uninstall ;;
+  *) die "Use: install.sh [uninstall]" ;;
+esac

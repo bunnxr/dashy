@@ -1,0 +1,14 @@
+{
+  "name": "dashy",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server/main.js",
+    "dev": "node --watch-path=server --watch-path=web --watch-path=config.js server/main.js",
+    "test": "node --test \"test/*.test.mjs\"",
+    "test:e2e": "node test/e2e.mjs",
+    "shots": "node test/shots.mjs"
+  }
+}

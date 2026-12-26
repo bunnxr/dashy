@@ -1,0 +1,12 @@
+# settings with tokens, the database, logs
+data/
+.env
+.env.*
+*.log
+
+# only needed on the computer where Dashy is worked on
+*.md
+test/
+.shots/
+.vscode/
+node_modules/

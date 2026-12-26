@@ -1,0 +1,93 @@
+// The server. Settings come from settings.env in the data folder, what is on the pages from config.js (or a config.js in that folder).
+//   GET  /, /feed, ...             the page
+//   GET  /a/<version>/...          its scripts, styles and font (kept by the browser until they change)
+//   GET  /api/live?keys=a,b        an open stream: each widget's data now, and again whenever it changes
+//   POST /api/refresh?keys=a,b     ask the sources again now
+//   GET  /api/plex/art?path=       a poster from the Plex server
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import http from 'node:http';
+import { extname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { isAllowed } from './access.js';
+import { openHistory } from './history.js';
+import { findIcons } from './icons.js';
+import { createLayout } from './layout.js';
+import { createLive } from './live.js';
+import { tools as makeTools } from './fetching.js';
+import { art } from './widgets/plex.js';
+
+const ROOT = join(import.meta.dirname, '..');
+const DATA = process.env.DASHY_DATA || join(ROOT, 'data');
+mkdirSync(DATA, { recursive: true });
+const settings = join(DATA, 'settings.env');
+if (!existsSync(settings)) copyFileSync(join(ROOT, 'settings.example.env'), settings);
+process.loadEnvFile(settings);
+const env = process.env;
+
+const own = join(DATA, 'config.js');
+const { default: config } = await import(pathToFileURL(existsSync(own) ? own : join(ROOT, 'config.js')));
+const layout = createLayout(config);
+const history = openHistory(join(DATA, 'dashy.db'));
+const tools = makeTools(env, history);
+const live = createLive({ layout, tools, history });
+
+const TYPES = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.webmanifest': 'application/manifest+json' };
+const SAFE = {
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://i.ytimg.com data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+};
+
+// Everything in web/ is read once. Its address holds a version made from the contents, so it never has to be checked again.
+const files = new Map(readdirSync(join(ROOT, 'web'), { recursive: true, withFileTypes: true })
+  .filter((f) => f.isFile() && TYPES[extname(f.name)])
+  .map((f) => join(f.parentPath, f.name))
+  .map((path) => [path.slice(join(ROOT, 'web').length + 1).replaceAll('\\', '/'), readFileSync(path)]));
+const version = [...files].reduce((h, [name, body]) => h.update(name).update(body), createHash('sha256')).digest('hex').slice(0, 10);
+const base = `/a/${version}`;
+const values = {
+  title: config.title, base,
+  preload: [...files.keys()].filter((f) => f.endsWith('.js')).map((f) => `<link rel="modulepreload" href="${base}/${f}">`).join(''),
+  layout: JSON.stringify({ ...layout.forBrowser(), icons: await findIcons(layout.icons, join(ROOT, 'web/icons'), join(DATA, 'icons')) }).replace(/</g, '\\u003c'),
+};
+const page = readFileSync(join(ROOT, 'web/index.html'), 'utf8').replace(/\{\{(\w+)\}\}/g, (_, name) => values[name]);
+
+const server = http.createServer(async (request, response) => {
+  const answer = (status, body, headers) => response.writeHead(status, { 'Cache-Control': 'no-store', ...SAFE, ...headers }).end(body);
+  try {
+    const { pathname, searchParams } = new URL(request.url, 'http://x');
+    if (!(await isAllowed(request, env))) return answer(403, 'Not logged in');
+    if (pathname === '/api/refresh' && request.method === 'POST') {
+      // Another website cannot send this header without asking first, and is never allowed to.
+      if (!request.headers['x-dashy']) return answer(403, 'Not from the page');
+      live.refresh((searchParams.get('keys') ?? '').split(','));
+      return answer(204);
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') return answer(405, 'GET only');
+    if (pathname === '/api/live') {
+      response.writeHead(200, { ...SAFE, 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+      return live.watch(response, (searchParams.get('keys') ?? '').split(','), searchParams.has('demo'));
+    }
+    if (pathname === '/api/plex/art') {
+      const picture = await art(tools, searchParams.get('path') ?? '');
+      return picture ? answer(200, picture.body, { 'Content-Type': picture.type, 'Cache-Control': 'private, max-age=604800, immutable' }) : answer(404, 'No picture');
+    }
+    if (pathname.startsWith('/api/')) return answer(404, 'Not found');
+    const file = pathname.startsWith(`${base}/`) ? pathname.slice(base.length + 1) : `static${pathname}`;
+    if (files.has(file)) {
+      return answer(200, files.get(file), { 'Content-Type': TYPES[extname(file)], 'Cache-Control': file.startsWith('static/') && !pathname.startsWith(base) ? 'private, max-age=3600' : 'private, max-age=31536000, immutable' });
+    }
+    if (pathname.includes('.') || pathname.startsWith('/a/')) return answer(404, 'Not found');
+    return answer(200, page, { 'Content-Type': 'text/html; charset=utf-8' });
+  } catch (error) {
+    console.error(request.url, error);
+    if (!response.headersSent) answer(500, 'Something went wrong. See the log.');
+  }
+});
+
+const port = Number(env.PORT) || 8790;
+server.on('error', (error) => { console.error(error.code === 'EADDRINUSE' ? `Port ${port} is already in use` : error); process.exit(1); });
+server.listen(port, env.HOST || '0.0.0.0', () => { console.log(`Dashy is on http://localhost:${port}  (settings: ${settings})`); live.start(); });
+
+process.on('unhandledRejection', (error) => console.error('Unexpected:', error));
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { history.close(); process.exit(0); });
