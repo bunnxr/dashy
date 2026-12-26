@@ -3,15 +3,17 @@
 // The server may be somebody else's. Plex tells only a server's owner what is being played, but every account may see
 // how far it is in what it watches: when that moves, it is being watched.
 import { NeedsSetup, webLink } from '../fetching.js';
-export const every = 10;
+export const every = 3;
+export const always = 30; // so the answer is already there when a page opens
 export const home = true;
 
 const PLEX = 'https://plex.tv/api/v2';
-const headers = (token) => ({ Accept: 'application/json', 'X-Plex-Token': token, 'X-Plex-Client-Identifier': 'dashy', 'X-Plex-Product': 'Dashy' });
+export const headers = (token) => ({ Accept: 'application/json', 'X-Plex-Token': token, 'X-Plex-Client-Identifier': 'dashy', 'X-Plex-Product': 'Dashy' });
 const AGAIN = 60e3;       // how long to leave plex.tv alone before looking for servers again
 const MOVING = 90e3;      // watching: it moved this recently
 const found = new Map();  // token -> { at, me: { id, name, photo }, servers, error }
-const places = new Map(); // account, server and title -> { offset, seen, moved }
+const STILL = 25e3;       // paused: it has not moved for this long. Players report every 10 seconds
+const places = new Map(); // account, server and title -> { offset, since, seen, moved }
 
 // PLEX_TOKEN and PLEX_API are accounts without a name of their own.
 export function accountsOf(env) {
@@ -26,7 +28,7 @@ export function accountsOf(env) {
 }
 
 // Who the account is, and the servers it may use: its own and the ones shared with it.
-async function find({ json }, { setting, token, url }) {
+export async function find({ json }, { setting, token, url }) {
   const ask = (path) => json(PLEX + path, { headers: headers(token) }).catch((error) => {
     throw error.status === 401 ? new Error(`Plex did not accept ${setting}`) : error;
   });
@@ -58,15 +60,25 @@ async function connect(json, { clientIdentifier: id, owned, publicAddressMatches
   return null;
 }
 
-const titleOf = (item) => item.grandparentTitle ?? item.title; // the show, not the episode
+// The show with its season, number and episode title; a film has only a title.
+export function nameOf({ grandparentTitle: show, parentIndex: season, index: number, title }) {
+  if (!show) return { title, detail: null };
+  const place = [season != null && `S${season}`, number != null && `E${number}`].filter(Boolean).join(' ');
+  return { title: show, detail: [place, title].filter(Boolean).join(' · ') };
+}
 
-// { title, at } of what this account watches on this server, or null.
+// The episode and the film this account played last. Continue Watching leaves out what has only just been started.
+export const NEWEST = [4, 1].map((type) => `/library/all?type=${type}&sort=lastViewedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=1`);
+
+const progress = (item) => ({ position: item.viewOffset ?? 0, length: item.duration ?? 0 });
+
+// { title, detail, paused, position, length, at } of what this account watches on this server, or null.
 async function watching(tools, server, me) {
   const items = async (path) => (await tools.json(new URL(path, server.address), { headers: headers(server.token), timeout: 8000 })).MediaContainer?.Metadata ?? [];
   if (!server.closed) {
     try {
       const mine = (await items('/status/sessions')).find(({ User }) => String(User?.id) === me.id || (server.owned && String(User?.id) === '1'));
-      return mine ? { title: titleOf(mine), at: Date.now() } : null;
+      return mine ? { ...nameOf(mine), ...progress(mine), paused: mine.Player?.state === 'paused', at: Date.now() } : null;
     } catch (error) {
       if (![401, 403, 404].includes(error.status)) throw error;
       server.closed = true; // not the owner: from now on only the progress
@@ -74,15 +86,23 @@ async function watching(tools, server, me) {
   }
   const now = Date.now();
   let newest = null;
-  for (const item of await items('/hubs/continueWatching/items')) {
+  const list = await items('/hubs/continueWatching/items');
+  // These search the whole library, so not every time.
+  if (now - (server.newestAt ?? 0) > 9e3) {
+    server.newestAt = now;
+    server.newest = (await Promise.all(NEWEST.map((path) => items(path).catch(() => [])))).flat();
+  }
+  const listed = new Set(list.map((item) => item.ratingKey));
+  for (const item of [...list, ...server.newest.filter((other) => !listed.has(other.ratingKey))]) {
     const key = `${me.id} ${server.id} ${item.ratingKey}`;
     const old = places.get(key);
     const offset = item.viewOffset ?? 0;
     // Only a change since a moment ago says "now". After a long pause between two looks it could have been any time.
     const moved = old && offset !== old.offset && now - old.seen < MOVING ? now : old?.moved ?? 0;
-    places.set(key, { offset, seen: now, moved });
+    const since = old && offset === old.offset ? old.since : now; // how long it has been at this point
+    places.set(key, { offset, since, seen: now, moved });
     const at = Math.max(moved, offset ? (item.lastViewedAt ?? 0) * 1000 : 0);
-    if (now - at < MOVING && at > (newest?.at ?? 0)) newest = { title: titleOf(item), at };
+    if (now - at < MOVING && at > (newest?.at ?? 0)) newest = { ...nameOf(item), ...progress(item), paused: now - since > STILL, at };
   }
   return newest;
 }
@@ -97,7 +117,8 @@ async function look(tools, account) {
   const results = await Promise.allSettled(servers.map((server) => watching(tools, server, me)));
   if (servers.length) state.error = results.every((r) => r.status === 'rejected') ? 'The Plex server did not answer' : null;
   const [now] = results.flatMap((r) => r.value ?? []).sort((a, b) => b.at - a.at);
-  return { id: me?.id, name: account.name ?? me?.name ?? 'Plex', photo: Boolean(me?.photo), title: now?.title ?? null, error: state.error };
+  const { at, ...watched } = now ?? { title: null };
+  return { id: me?.id, name: account.name ?? me?.name ?? 'Plex', photo: Boolean(me?.photo), ...watched, error: state.error };
 }
 
 export async function load(tools) {

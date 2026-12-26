@@ -136,7 +136,7 @@ h3 { color: var(--on); font-weight: 500; }
 .clip img { flex: none; width: 116px; height: 65px; object-fit: cover; border-radius: 12px; background: var(--high); }
 
 .people { display: flex; flex-direction: column; gap: 14px; }
-.people li { display: flex; align-items: center; gap: 14px; } .people div { flex: 1; min-width: 0; }
+.people li { display: flex; align-items: center; gap: 14px; } .people li > div { flex: 1; min-width: 0; }
 .people img, .photo { flex: none; width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: var(--highest); }
 .photo { display: grid; place-items: center; font-size: 18px; color: var(--on-variant); }
 

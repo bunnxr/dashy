@@ -6,7 +6,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/bunnxr/dashy/main/install.sh | sh -s uninstall
 #
 # Everything is in the home folder of whoever runs this, in ~/dashy: settings.env, dashy.db (the history), app/, and node/ if the
-# system has no recent Node. Outside it there is only /etc/systemd/system/dashy.service, Claude Code in ~/.local, curl if it was
+# system has no recent Node. Outside it there is only /etc/systemd/system/dashy.service, Claude Code in ~/.local with a line in ~/.bashrc, curl if it was
 # missing, and on Proxmox a user that can only look and /etc/claude-code, which keeps Claude from doing anything on that machine.
 # Nothing is upgraded.
 #
@@ -75,6 +75,36 @@ get_claude() {
   say "Installing Claude Code..."
   as_user bash -c 'set -o pipefail; cd; curl -fsSL https://claude.ai/install.sh | bash' </dev/null || say "Claude Code could not be installed. Everything else works without it."
   find_claude
+}
+
+# So that typing "claude" works: a new shell does not look in ~/.local/bin by itself.
+claude_in_path() {
+  [ "$claude" = "$home/.local/bin/claude" ] || return 0
+  if ! as_user grep -qs '\.local/bin' "$home/.bashrc"; then
+    printf '\n# Claude Code\nexport PATH="$HOME/.local/bin:$PATH"\n' | as_user tee -a "$home/.bashrc" >/dev/null
+    new_path=1
+  fi
+}
+
+# Dashy already runs by now, so stopping here with Ctrl+C breaks nothing. This script itself comes in through the pipe, so the
+# keyboard has to be asked for by name.
+login_claude() {
+  if [ -z "$claude" ]; then
+    say ""
+    say "Claude Code is NOT installed, so there are no Claude limits. What went wrong is above, after \"Installing Claude Code\"."
+    say "Try it on its own with:  curl -fsSL https://claude.ai/install.sh | bash   and then run this again."
+    return 0
+  fi
+  if as_user "$claude" auth status </dev/null >/dev/null 2>&1; then return 0; fi
+  say ""
+  if (: </dev/tty) 2>/dev/null; then
+    say "One thing left, for the Claude limits: log in to Claude. Ctrl+C skips it."
+    if as_user "$claude" auth login </dev/tty >/dev/tty 2>&1 && as_user "$claude" auth status </dev/null >/dev/null 2>&1; then say "Logged in."; return 0; fi
+    say "Not logged in. Everything else works. To try again, as $user:"
+  else
+    say "One thing left, for the Claude limits: log in to Claude, as $user:"
+  fi
+  say "  $claude auth login"
 }
 
 # On a Proxmox host Claude Code is only there for its /usage, so all its tools are switched off, for every user. Only root can
@@ -171,6 +201,7 @@ prepare() {
   home=$(getent passwd "$user" | cut -d: -f6)
   [ -d "$home" ] || die "$user has no home folder."
   dir=$home/dashy
+  new_path=
   command -v systemctl >/dev/null || die "This needs a Linux with systemd."
   cd /
 }
@@ -195,6 +226,7 @@ install() {
   new_settings
   connect_proxmox
   get_claude
+  claude_in_path
   lock_claude
   if [ -n "$claude" ]; then set_setting CLAUDE_USAGE 1; fi
   make_service
@@ -217,11 +249,8 @@ install() {
   say "Dashy is on http://${address:-localhost}:$port and starts with the machine."
   say "Settings:  nano $dir/settings.env   (used as soon as you save it)"
   say "Log:       journalctl -u dashy -f"
-  if [ -n "$claude" ] && ! as_user "$claude" auth status </dev/null >/dev/null 2>&1; then
-    say ""
-    say "One thing left, for the Claude limits: log in once as $user with"
-    say "  $claude auth login"
-  fi
+  login_claude
+  if [ -n "$new_path" ]; then say ""; say "The command \"claude\" works in a new terminal, or here after:  source ~/.bashrc"; fi
 }
 
 uninstall() {

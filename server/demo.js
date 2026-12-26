@@ -34,7 +34,7 @@ const make = {
     ['immich', 'running', 'Up 3 days (healthy)'], ['sonarr', 'running', 'Up 3 days'], ['radarr', 'running', 'Up 3 days'], ['seerr', 'running', 'Up 12 hours'],
     ['prowlarr', 'running', 'Up 3 days (unhealthy)'], ['nginx', 'running', 'Up 3 days'], ['backup', 'exited', 'Exited (1) 2 hours ago'],
   ].map(([name, state, status], i) => ({ name, state, status, image: `${name}:latest`, ...(state === 'running' && { cpu: 0.002 * i * i, mem: (180 + i * 97) * 2 ** 20 }) })) }] }),
-  plex: () => ({ people: [{ id: '1', name: 'bunnxr', title: 'Severance' }, { id: '2', name: 'sanji', title: 'Dune: Part Two' }, { id: '3', name: 'bunnxo', title: null }] }),
+  plex: () => ({ people: [{ id: '1', name: 'bunnxr', title: 'Severance', detail: 'S2 E4 · Woe’s Hollow', position: 1.2e6, length: 3e6 }, { id: '2', name: 'sanji', title: 'Dune: Part Two', paused: true, position: 6.6e6, length: 9.96e6 }, { id: '3', name: 'bunnxo', title: null }] }),
 };
 
 function wave(now, range, middle, swing, seed = 1) {
