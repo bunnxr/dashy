@@ -1,5 +1,6 @@
 #!/bin/sh
-# Installs Dashy on a Proxmox host or any other Debian-like Linux with systemd, or updates it:
+# Installs Dashy on a Proxmox host or any other Debian-like Linux with systemd. Where it is already installed, it is updated
+# and keeps its settings and history:
 #   curl -fsSL https://raw.githubusercontent.com/bunnxr/dashy/main/install.sh | sh
 # Takes it away again, but keeps the settings and the history:
 #   curl -fsSL https://raw.githubusercontent.com/bunnxr/dashy/main/install.sh | sh -s uninstall
@@ -130,6 +131,12 @@ prepare() {
   PATH=$PATH:/usr/local/sbin:/usr/sbin:/sbin
   user=$(id -un)
   if [ "$user" = root ]; then user=${SUDO_USER:-root}; else command -v sudo >/dev/null || die "Run this as root, or install sudo."; fi
+  # Already installed: that one is meant, whoever runs this now. Otherwise there would be a second one.
+  owner=$(sed -n 's/^User=//p' /etc/systemd/system/dashy.service 2>/dev/null || true)
+  if [ -n "$owner" ] && [ "$owner" != "$user" ]; then
+    [ "$(id -u)" = 0 ] || die "Dashy is already installed here by $owner. Run this as root."
+    user=$owner
+  fi
   home=$(getent passwd "$user" | cut -d: -f6)
   [ -d "$home" ] || die "$user has no home folder."
   dir=$home/dashy
@@ -140,12 +147,13 @@ prepare() {
 install() {
   prepare
   if [ -d "$dir" ] && [ ! -d "$dir/app" ] && [ ! -f "$dir/settings.env" ] && [ -n "$(ls -A "$dir")" ]; then die "$dir already exists and is not from Dashy."; fi
+  if [ -d "$dir/app" ]; then updating=1; say "Dashy is already installed in $dir. Updating it..."; else updating=; fi
   as_user mkdir -p "$dir"; as_user chmod 700 "$dir"
   temp=$(as_user mktemp -d); trap 'rm -rf "$temp"' EXIT
   get_packages
   get_node
 
-  say "Getting Dashy..."
+  [ -n "$updating" ] || say "Getting Dashy..."
   as_user rm -rf "$dir/app.new"; as_user mkdir "$dir/app.new"
   as_user curl -fsSL "${DASHY_URL:-https://codeload.github.com/bunnxr/dashy/tar.gz/refs/heads/main}" -o "$temp/app.tar.gz" || die "Could not download Dashy."
   as_user tar -xzf "$temp/app.tar.gz" -C "$dir/app.new" --strip-components=1 --no-same-owner
@@ -172,6 +180,7 @@ install() {
 
   address=$(hostname -I 2>/dev/null | awk '{print $1}')
   say ""
+  if [ -n "$updating" ]; then say "Dashy is up to date. Settings and history are as they were."; fi
   say "Dashy is on http://${address:-localhost}:$port and starts with the machine."
   say "Settings:  nano $dir/settings.env"
   say "Restart:   systemctl restart dashy"
