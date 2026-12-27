@@ -5,7 +5,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import { NeedsSetup } from '../fetching.js';
 export const every = 120;
-export const always = 300;
+export const always = 600; // each time a program of over 100 MB starts for a few seconds
 export const home = true;
 
 const run = promisify(execFile);

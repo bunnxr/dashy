@@ -1,4 +1,5 @@
-// How each widget looks. Every file exports: title, render(data, options) => html, and href (optional, the title's link).
+// How each widget looks. Every file exports: title, render(data, options) => html, and href (optional, the title's link),
+// aside(data) => html (optional, next to the title; not in a box with tabs).
 // A widget without a file in server/widgets/ gets no data and is drawn once: render(null, options).
 import * as bookmarks from './bookmarks.js';
 import * as calendar from './calendar.js';

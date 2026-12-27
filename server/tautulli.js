@@ -5,12 +5,15 @@ import { HOME } from './access.js';
 import { webLink } from './fetching.js';
 
 const AGAIN = 180e3; // after a refusal. Tautulli locks an address out after 10 wrong tries in 5 minutes
-const KEEP = 20e3;   // one missed answer does not change the page
+const KEEP = 45e3;   // one missed answer does not change the page
 const REPORT = 20e3; // players tell the server where they are every 10 seconds; in between the clock is used
-const PLAYING = 5e3; // how often Tautulli is asked while an account watches something. It asks Plex each time, so not more than needed
-const QUIET = 10e3;  // and when none does
+const PLAYING = 10e3; // how often Tautulli is asked while an account watches something. It asks Plex each time, so not more than needed
+const QUIET = 20e3;  // and when none does
+const SHARE = 20;    // it is left alone for 20 times as long as its answer took, so a busy one is asked less: at most 5% of its time
+const LONGEST = 60e3;
+const DOWN = 300e3;  // when it does not answer, the wait doubles each time, up to this
 const visits = new Map(); // Tautulli and token -> { cookies, user, refused, last, place, others: what runs and is not its own }
-const houses = new Map(); // Tautulli -> { address, at, asking, running, answers: token -> { now } or { error } }
+const houses = new Map(); // Tautulli -> { address, at, took, fails, asking, running, answers: token -> { now } or { error } }
 
 // The address without what the browser adds to it. A Plex token is only sent where nobody on the way can read it.
 export function addressOf(text) {
@@ -93,8 +96,10 @@ export function streamOf(s) {
 const keyOf = (s) => `${s.session_key} ${s.session_id}`; // Plex counts from 1 again after a restart, so not the number alone
 
 async function ask({ get }, house, visit) {
+  const start = Date.now();
   const response = await get(`${house.address}/get_activity`, { redirect: 'manual', headers: { Cookie: cookiesOf(visit), 'X-Requested-With': 'XMLHttpRequest' } });
   const { sessions } = (await response.json().catch(() => null)) ?? {};
+  house.took = Math.max(house.took, Date.now() - start);
   if (!Array.isArray(sessions)) throw new Error('Tautulli gets no answer from Plex');
   const mine = sessions.filter((s) => String(s.user_id) === visit.user);
   house.running = sessions.map(keyOf);
@@ -151,6 +156,7 @@ async function askAs(tools, house, visit, token) {
 async function round(tools, house, tokens) {
   house.at = Date.now();
   house.running = null;
+  house.took = 0;
   const answers = new Map();
   const visitOf = (token) => visits.get(`${house.address} ${token}`) ?? visits.set(`${house.address} ${token}`, { cookies: new Map() }).get(`${house.address} ${token}`);
   const run = (token) => askAs(tools, house, visitOf(token), token).then((now) => answers.set(token, { now }), (error) => answers.set(token, { error }));
@@ -164,21 +170,27 @@ async function round(tools, house, tokens) {
     } else await run(token);
   }
   house.answers = answers;
+  house.fails = house.running || !tokens.length ? 0 : house.fails + 1;
+}
+
+export function waitOf({ answers, took, fails }) {
+  if (fails) return Math.min(DOWN, QUIET * 2 ** (fails - 1));
+  return Math.max([...answers.values()].some(({ now }) => now) ? PLAYING : QUIET, Math.min(LONGEST, took * SHARE));
 }
 
 // { item, stream, paused, position, length }, or null if this account plays nothing. An error says what is wrong with Tautulli.
 // `tokens` are all the accounts, which are asked for together.
 export async function playing(tools, token, tokens = [token]) {
   const address = addressOf(tools.env.TAUTULLI_URL);
-  if (!houses.has(address)) houses.set(address, { address, at: 0, answers: new Map() });
+  if (!houses.has(address)) houses.set(address, { address, at: 0, took: 0, fails: 0, answers: new Map() });
   const house = houses.get(address);
-  const wait = [...house.answers.values()].some(({ now }) => now) ? PLAYING : QUIET;
+  const wait = waitOf(house);
   if (Date.now() - house.at >= wait || !house.answers.has(token)) house.asking ??= round(tools, house, tokens).finally(() => { house.asking = null; });
   await house.asking;
   const { now, error } = house.answers.get(token) ?? {};
   if (error) throw error;
   if (!now) return null;
   const { offset, still, at, ...rest } = now;
-  const position = offset + (still ? 0 : Math.min(Date.now() - at, REPORT));
+  const position = offset + (still ? 0 : Math.min(Date.now() - at, REPORT + wait));
   return { ...rest, position: rest.length ? Math.min(rest.length, position) : offset };
 }

@@ -32,11 +32,12 @@ const make = {
     storage: [{ name: 'local-lvm', used: 210 * GiB, total: 350 * GiB }, { name: 'media', used: 7.1e12, total: 8e12 }],
     day: [{ name: 'node/pve/cpu', label: 'pve', points: wave(now, 'day', 0.18, 0.12) }],
   }),
-  docker: () => ({ controls: true, hosts: [{ name: 'docker', containers: [
+  docker: () => ({ controls: true, hosts: [{ name: 'docker', address: '100.64.0.2', containers: [
     ['immich', 'running', 'Up 3 days (healthy)'], ['sonarr', 'running', 'Up 3 days'], ['radarr', 'running', 'Up 3 days'], ['seerr', 'running', 'Up 12 hours'],
     ['prowlarr', 'running', 'Up 3 days (unhealthy)'], ['nginx', 'running', 'Up 3 days'], ['backup', 'exited', 'Exited (1) 2 hours ago'],
   ].map(([name, state, status], i) => ({ id: `demo${i}`, name, state, status, image: `${name}:latest`, networks: [{ name: 'apps', ip: state === 'running' ? `172.18.0.${i + 2}` : null }],
-    ports: { immich: [{ outside: '2283', inside: '2283' }], sonarr: [{ outside: '8989', inside: '8989' }], radarr: [{ outside: '7878', inside: '7878' }], seerr: [{ outside: '5055', inside: '5055' }], nginx: [{ outside: '80', inside: '80' }, { outside: '443', inside: '443' }, { outside: '8181', inside: '81' }], prowlarr: [{ outside: null, inside: '9696' }] }[name] ?? [], ...(state === 'running' && { cpu: 0.002 * i * i, mem: (180 + i * 97) * 2 ** 20 }) })) }] }),
+    ports: { immich: [{ outside: '2283', inside: '2283' }], sonarr: [{ outside: '8989', inside: '8989' }], radarr: [{ outside: '7878', inside: '7878' }], seerr: [{ outside: '5055', inside: '5055' }], nginx: [{ outside: '80', inside: '80' }, { outside: '443', inside: '443' }, { outside: '127.0.0.1:8181', inside: '81' }], prowlarr: [{ outside: null, inside: '9696' }] }[name] ?? [], ...(state === 'running' && { cpu: 0.002 * i * i, mem: (180 + i * 97) * 2 ** 20 }) })) },
+    { name: 'nas', address: '100.64.0.3', containers: ['nginx', 'syncthing'].map((name, i) => ({ id: `nas${i}`, name, state: 'running', status: 'Up 9 days', image: `${name}:latest`, networks: [], ports: i ? [{ outside: '8384', inside: '8384' }] : [], cpu: 0.004, mem: (90 + i * 60) * 2 ** 20 })) }] }),
   // One of them walks to the other access point every half minute. The access point upstairs is offline, so it is not there.
   network: (now) => ({ controls: true, full: 5e6, points: ['Downstairs', 'Main'], devices: [
     ['iPad', Math.floor(now / 30e3) % 2, -52, 310e3, 9e3], ['Laptop', 1, -64, 1.4e6, 88e3], ['Living room TV', 1, -57, 2.9e6, 42e3], ['Pixel 9', 0, -71, 81e3, 12e3],

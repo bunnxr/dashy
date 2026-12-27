@@ -65,6 +65,7 @@ h3 { color: var(--on); font-weight: 500; }
 [data-opens] { cursor: pointer; transition: border-color 0.15s; } [data-opens]:hover { border-color: #505050; }
 [data-opens] .head a { text-decoration: none; } .head [data-window] { font: inherit; color: inherit; }
 .head { margin-bottom: 12px; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--on); }
+.beside { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; } .beside h2 { flex: none; } .aside { display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 14px; min-width: 0; font-weight: 400; color: var(--on-variant); } .aside .host { white-space: nowrap; } .aside button { color: inherit; } .aside button:hover, .aside .chosen { color: #fff; } .aside .other { opacity: 0.55; } .aside .other:hover { opacity: 1; }
 .head a:hover, .title:hover, .facts a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .open { padding-block: 4px 0; } .open > .head { padding-inline: 4px; }
 .frame .body { display: flex; flex-direction: column; gap: 16px; }
@@ -137,7 +138,7 @@ h3 { color: var(--on); font-weight: 500; }
 
 /* The network: a group for each access point. */
 .frame .body > .place { gap: 2px; margin: 0; padding: 0; border: 0; } .frame .body > .place + .place { margin-top: -2px; } .place h3 { font-weight: 500; color: var(--quiet); }
-.place .info { margin-left: 0; } .place.off .device > button { color: var(--quiet); } .place .pairs { margin: 0; } .place .pairs li { padding-block: 2px; }
+.place .info { margin-left: 0; } .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .device.away > button { color: var(--quiet); } .place .pairs { margin: 0; } .place .pairs li { padding-block: 2px; }
 .pin { display: inline-block; width: 12px; height: 12px; margin-left: 6px; vertical-align: -1px; color: var(--quiet); } .pin.bad { color: var(--error); }
 /* A device on the network or a container, with its options below it once it is clicked. */
 .pairs li:has(> .device) { display: block; cursor: pointer; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; } .pairs li > .device { color: var(--on-variant); } .device > button { text-align: left; color: var(--on); } .device > :last-child { flex: none; }
@@ -151,9 +152,10 @@ h3 { color: var(--on); font-weight: 500; }
 .options { cursor: auto; -webkit-user-select: text; user-select: text; align-items: center; flex-wrap: wrap; min-height: 26px; row-gap: 0; }
 .info { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; flex: 1 1 200px; min-width: 0; margin: 2px 0 4px 18px; white-space: normal; overflow-wrap: anywhere; } .info dt { color: var(--quiet); } .info dd { display: flex; flex-wrap: wrap; gap: 0 12px; margin: 0; } .info + * { align-self: flex-end; margin-left: auto; }
 .device > .cut:last-child { flex: 0 1 auto; }
-.copy { position: relative; margin-left: -7px; padding: 1px 7px; color: var(--on); background: var(--high); border-radius: 6px; } .copy:hover { background: var(--highest); } .copy b { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 400; } .copy.done > span { visibility: hidden; }
+.copy { position: relative; color: var(--on-variant); transition: color 0.15s; } .copy:hover, .copy.done { color: #fff; } .copy b { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 400; } .copy.done > span { visibility: hidden; }
+.naming { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; } .naming input { flex: 1; min-width: 0; height: 26px; padding: 0; font: inherit; font-size: 13px; color: var(--on); background: none; border: 0; border-bottom: 1px solid var(--quiet); border-radius: 0; outline: 0; } .naming input:focus { border-color: var(--on); }
 .choices { display: flex; margin: 0 -10px 0 auto; } .choice { flex: none; height: 26px; padding-inline: 10px; font-size: 12px; color: var(--quiet); border-radius: 14px; } .choice:hover { color: var(--on); background: var(--high); }
-@media (hover: none) { .choices { margin-right: -14px; } .choice { height: 40px; padding-inline: 14px; border-radius: 20px; } .place .pairs li { padding-block: 5px; } }
+@media (hover: none) { .aside button { min-height: 40px; margin-block: -10px; } .naming input { height: 40px; font-size: 16px; } .choices { margin-right: -14px; } .choice { height: 40px; padding-inline: 14px; border-radius: 20px; } .place .pairs li { padding-block: 5px; } }
 
 .feed li + li { margin-top: 14px; }
 .title { color: var(--on); overflow-wrap: anywhere; }

@@ -4,7 +4,7 @@
 //   GET  /api/live?keys=a,b        an open stream: each widget's data now, and again whenever it changes
 //   POST /api/refresh?keys=a,b     ask the sources again now
 //   POST /api/docker?host=&id=&action=   start, stop or restart a container. This and the next are all that change something elsewhere
-//   POST /api/network?id=&action=        block, allow, pin or unpin a device, in UniFi
+//   POST /api/network?id=&action=        block, allow, pin or unpin a device, or give it an alias (&name=), in UniFi
 //   POST /plex/<PLEX_WEBHOOK>      Plex says that somebody plays, pauses or stops. The only thing that needs no login from outside
 //   GET  /api/plex/cover?id=       the cover of what is being watched
 import { createHash, timingSafeEqual } from 'node:crypto';

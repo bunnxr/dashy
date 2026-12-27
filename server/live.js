@@ -72,7 +72,7 @@ export function createLive({ layout, tools, history }) {
     start() {
       look();
       setInterval(look, 1000);
-      setInterval(() => { for (const response of watchers.keys()) response.write(': still here\n\n'); }, 20e3); // or Cloudflare closes it
+      setInterval(() => { for (const response of watchers.keys()) response.write('event: beat\ndata:\n\n'); }, 10e3); // a page that misses these connects again (QUIET in web/main.js), and Cloudflare keeps it open
     },
     watch(response, asked, sample) {
       const keys = new Set(asked.filter((key) => layout.find(key)));

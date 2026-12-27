@@ -1,7 +1,7 @@
 import { html } from '../html.js';
 import { bits } from '../format.js';
 import { list } from '../parts.js';
-import { choices, copyable, isOpen, opener } from '../acts.js';
+import { choices, copyable, isOpen, naming, opener } from '../acts.js';
 export const title = 'Network';
 
 // Speed right now: one number for both ways, its unit smaller. From 1 Mbps it is bright, so who is busy stands out. Nothing when UniFi does not tell.
@@ -24,7 +24,7 @@ const PIN = 'M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1
 const pin = (d) => d.pin && html`<svg class="pin${d.on && d.on !== d.pin ? ' bad' : ''}" viewBox="0 0 24 24" role="img" aria-label="Pinned to ${d.pin}"><path d="${PIN}"/></svg>`;
 
 const row = (d, group, { controls, full }) => html`<div class="row device" data-move="${d.id}" data-in="${group}">${opener('network', d.id, html`${d.name}${pin(d)}`)}<span class="end">${state(d, full)}${strength(d.signal)}</span></div>
-  ${isOpen('network', d.id) && html`<div class="row options"><span class="small">${d.ip ? copyable(d.ip) : html`<span class="dim">No IP known</span>`}</span>${d.speed && !d.blocked && ways(d.speed)}${controls && choices(d.id, [(d.pin || d.wifi) && !d.blocked && (d.pin ? 'unpin' : 'pin'), d.blocked ? 'allow' : 'block'].filter(Boolean), d.name)}</div>`}`;
+  ${isOpen('network', d.id) && html`<div class="row options">${(controls && naming(d.id, d.name)) || html`<span class="small">${d.ip ? copyable(d.ip) : html`<span class="dim">No IP known</span>`}</span>${d.speed && !d.blocked && ways(d.speed)}${controls && choices(d.id, [(d.pin || d.wifi) && !d.blocked && (d.pin ? 'unpin' : 'pin'), 'alias', d.blocked ? 'allow' : 'block'].filter(Boolean), d.name)}`}</div>`}`;
 
 // One group for each access point that is online, in order of name and also when nothing is on it, so nothing jumps when a
 // device comes or goes. Then what is on a cable. A blocked device whose access point is offline or not known goes in the last group.

@@ -6,6 +6,7 @@ export const always = 10;
 export const home = true;
 
 let machine;
+let line = { at: 0 };    // the graph of the last day
 let slow = { at: 0 };    // guests and storage: Proxmox itself renews these every 10 seconds or so
 const network = new Map(); // node -> { at, in, out }
 let past;                // Proxmox's own history is being copied, or was
@@ -14,12 +15,12 @@ export async function load(tools) {
   const { env, need, graph } = tools;
   if (process.platform === 'linux' || env.TEST_ROOT) machine ??= createMachine(env.TEST_ROOT);
   const own = await machine?.read();
-  const day = () => graph(['node/*/cpu'], 'day');
+  const day = () => (Date.now() - line.at < 30e3 ? line.points : (line = { at: Date.now(), points: graph(['node/*/cpu'], 'day') }).points); // one point is 5 minutes
   if (own && !env.PROXMOX_URL) return { nodes: [own], guests: [], storage: await machine.disks(), day: day() };
 
   need('PROXMOX_URL', 'PROXMOX_TOKEN');
   const ask = asker(tools);
-  if (Date.now() - slow.at > 5000) slow = { at: Date.now(), ...readResources(await ask('/cluster/resources')) };
+  if (Date.now() - slow.at > 9500) slow = { at: Date.now(), ...readResources(await ask('/cluster/resources')) };
   past ??= copyPast(ask, slow, tools).catch((error) => {
     console.error('Could not copy the history from Proxmox, trying again in 10 minutes:', error.message);
     setTimeout(() => { past = null; }, 600e3).unref();

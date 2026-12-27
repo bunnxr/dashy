@@ -18,6 +18,8 @@ export const headers = (token) => ({ Accept: 'application/json', 'X-Plex-Token':
 const AGAIN = 60e3;       // how long to leave plex.tv alone before looking for servers again
 const MOVING = 90e3;      // watching: it moved this recently
 const found = new Map();  // token -> { at, me: { id, name, photo }, servers, error }
+const GUESS = 10e3;       // how often a Plex server is asked. It is often somebody else's
+const SEARCH = 30e3;      // and how often its whole library is searched for what was played last
 const STILL = 25e3;       // paused: it has not moved for this long. Players report every 10 seconds
 const places = new Map(); // account, server and title -> { offset, since, seen, moved }
 
@@ -121,7 +123,7 @@ async function watching(tools, server, me) {
   let newest = null;
   const list = await items('/hubs/continueWatching/items');
   // These search the whole library, so not every time.
-  if (now - (server.newestAt ?? 0) > 9e3) {
+  if (now - (server.newestAt ?? 0) >= SEARCH) {
     server.newestAt = now;
     server.newest = (await Promise.all(NEWEST.map((path) => items(path).catch(() => [])))).flat();
   }
@@ -193,7 +195,7 @@ const cardOf = (account, me) => ({ id: me?.id, name: account.name ?? me?.name ??
 async function lookThere(tools, account) {
   const known = found.get(account.token);
   const [now] = await Promise.all([
-    playing(tools, account.token, accountsOf(tools.env).map((a) => a.token)), // asks every 5 or 10 seconds at most
+    playing(tools, account.token, accountsOf(tools.env).map((a) => a.token)), // asks every 10 or 20 seconds at most
     known?.me || Date.now() - (known?.at ?? 0) < AGAIN || whoIs(tools, account).then((me) => ({ me }), () => ({ error: 'Plex did not answer' })).then((who) => found.set(account.token, { at: Date.now(), ...who })),
   ]);
   const { item, ...rest } = now ?? {};
@@ -221,11 +223,14 @@ async function guess(tools, account) {
   const { me, servers } = state;
   const card = cardOf(account, me);
   if (told.has(me?.id)) return { ...card, title: null, ...(told.get(me.id) && current(told.get(me.id))), error: null };
+  if (state.results && Date.now() - state.asked < GUESS) return { ...card, ...state.results };
+  state.asked = Date.now();
   const results = await Promise.allSettled(servers.map((server) => watching(tools, server, me)));
   if (servers.length) state.error = results.every((r) => r.status === 'rejected') ? 'The Plex server did not answer' : null;
   const [now] = results.flatMap((r) => r.value ?? []).sort((a, b) => b.at - a.at);
   const { at, ...watched } = now ?? { title: null };
-  return { ...card, ...watched, error: state.error };
+  state.results = { ...watched, error: state.error };
+  return { ...card, ...state.results };
 }
 
 export async function load(tools) {
@@ -236,14 +241,20 @@ export async function load(tools) {
   return { people };
 }
 
+const pictures = new Map(); // id -> the picture, so the server makes it once and not for each phone and computer
+
 // The picture of a cover. It goes through here, so the browser never talks to Plex and never sees a token.
 export async function cover(tools, id) {
   try {
+    if (pictures.has(id)) return pictures.get(id);
     if (!covers.has(id)) await load(tools); // just started
     const answer = await covers.get(id)?.(tools);
     const type = answer?.headers.get('Content-Type') ?? '';
     if (!/^image\/(jpeg|png|webp|gif)/.test(type)) { answer?.body?.cancel(); return null; }
-    return { type, body: Buffer.from(await answer.arrayBuffer()) };
+    const picture = { type, body: Buffer.from(await answer.arrayBuffer()) };
+    if (picture.body.length < 300e3) pictures.set(id, picture);
+    if (pictures.size > 20) pictures.delete(pictures.keys().next().value);
+    return picture;
   } catch {
     return null;
   }

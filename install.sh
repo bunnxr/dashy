@@ -173,6 +173,19 @@ new_settings() {
   say "New settings were added at the end of settings.env, switched off."
 }
 
+# How to share Docker over Tailscale is put above DOCKER_HOSTS in a file from before that was explained. Only comments are added.
+docker_help() {
+  ! grep -q 'tailscale serve' "$dir/settings.env" && grep -q '^#* *DOCKER_HOSTS=' "$dir/settings.env" || return 0
+  awk '
+    { sub(/\r$/, "") }
+    NR == FNR { if (/^# Docker, over Tailscale/) on = 1; else if (/^# *DOCKER_HOSTS=/) on = 0; else if (on) help = help $0 "\n"; next }
+    /^#* *DOCKER_HOSTS=/ && !done { printf "%s", help; done = 1 }
+    { print }
+  ' "$dir/app.new/settings.example.env" "$dir/settings.env" > "$temp/help.env"
+  grep -q 'tailscale serve' "$temp/help.env" || return 0
+  as_user tee "$dir/settings.env" < "$temp/help.env" >/dev/null
+}
+
 # A user for Dashy that can look at everything and change nothing. Its token goes straight into the settings.
 connect_proxmox() {
   [ -d /etc/pve ] && command -v pveum >/dev/null || return 0
@@ -269,6 +282,7 @@ install() {
   [ -f "$dir/settings.env" ] || as_user cp "$dir/app.new/settings.example.env" "$dir/settings.env"
   as_user chmod 600 "$dir/settings.env"
   new_settings
+  docker_help
   connect_proxmox
   lock_claude
   get_claude

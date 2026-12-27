@@ -1,11 +1,11 @@
-// The devices on the network with their access point, address and speed, from UniFi. Can block one and allow it again, and pin it to an access point.
+// The devices on the network with their access point, address and speed, from UniFi. Can block one and allow it again, pin it to an access point, and give it another name (its alias in UniFi).
 //   UNIFI_URL=https://192.168.1.50:11443   UNIFI_API_KEY=...   (UniFi's Network app, Integrations)
 //   UNIFI_WIFI=name   only what is on this Wi-Fi, more than one with commas
 //   INTERNET_SPEED=100   the internet plan in Mbps. A device that uses nearly all of it is highlighted
 // Access points that only act like UniFi, such as OpenWrt ones, tell it less. So anything may be missing here.
 import { HOME } from '../access.js';
 import { webLink } from '../fetching.js';
-export const every = 2; // it is in the house, and this way a device that moves to another access point shows at once
+export const every = 5; // a device that moves to another access point shows soon, and UniFi hardly notices
 export const home = true;
 
 const counted = new Map(); // device -> its last totals, for the speed when UniFi does not give one
@@ -44,7 +44,7 @@ function ask({ env, local }, path, body, method = 'POST') {
 
 export async function load(tools) {
   tools.need('UNIFI_URL', 'UNIFI_API_KEY');
-  const found = onWifi(await ask(tools, 'stat/sta'), tools.env.UNIFI_WIFI);
+  const found = onWifi(await ask(tools, 'stat/sta'), tools.env.UNIFI_WIFI).map(withAlias);
   const now = Date.now(), age = now - points.at;
   // Between two access points a device can be gone for a moment. It stays where it was until it shows up again.
   for (const c of found) seen.set(mac(c.mac), { c, at: now });
@@ -52,13 +52,13 @@ export async function load(tools) {
   const clients = [...seen.values()].map(({ c }) => c);
   // Without these two the list is still useful, so then what was known stays.
   await Promise.all([
-    age > 10e3 && (points.at = now, ask(tools, 'stat/device')
+    age >= 30e3 && (points.at = now, ask(tools, 'stat/device')
       .then((all) => { points.names = new Map(all.map((d) => [mac(d.mac), d.name || d.model || null])); points.wifi = [...new Set(all.filter((d) => d.type === 'uap' && (d.state === undefined || d.state === 1)).map((d) => d.name || d.model).filter(Boolean))]; }, () => {})),
-    now - blocked.at > 10e3 && (blocked.at = now, ask(tools, 'rest/user').then((all) => {
+    now - blocked.at >= 60e3 && /* everything it ever saw, so a long answer */ (blocked.at = now, ask(tools, 'rest/user').then((all) => {
       if (blocked.at !== now) return; // something was changed since
       ids = new Map(all.filter((c) => c.mac && c._id).map((c) => [mac(c.mac), c._id]));
       pins = new Map(all.filter((c) => c.mac && c.fixed_ap_enabled && c.fixed_ap_mac).map((c) => [mac(c.mac), mac(c.fixed_ap_mac)]));
-      blocked.all = new Map(all.filter((c) => c.blocked && c.mac).map((c) => [mac(c.mac), { ...c, ap_mac: places.get(mac(c.mac))?.at || c.ap_mac, since: blocked.all.get(mac(c.mac))?.since ?? now }]));
+      blocked.all = new Map(all.filter((c) => c.blocked && c.mac).map((c) => [mac(c.mac), { ...withAlias(c), ap_mac: places.get(mac(c.mac))?.at || c.ap_mac, since: blocked.all.get(mac(c.mac))?.since ?? now }]));
     }, () => {})),
   ]);
   const devices = readDevices(clients, { names: points.names, blocked: blocked.all, pins });
@@ -67,7 +67,7 @@ export async function load(tools) {
   return { points: points.wifi, devices, controls: mayAct(tools.env), full: (parseFloat(tools.env.INTERNET_SPEED) > 0 ? parseFloat(tools.env.INTERNET_SPEED) : 100) * 1e6 / 8 };
 }
 
-// ---- Block and allow, pin and unpin ----
+// ---- Block and allow, pin and unpin, alias ----
 
 let blocked = { at: 0, all: new Map() }; // UniFi leaves these out of what is connected, and without them nothing could be allowed again
 let pins = new Map();  // device -> the access point it is locked to
@@ -75,17 +75,30 @@ let ids = new Map();   // device -> what UniFi calls it
 const places = new Map(); // device -> the access point it is on now
 let listed = new Map();
 const seen = new Map(); // device -> what UniFi last said about it, and when
+const aliases = new Map(); // device -> the name just given here. UniFi may say the old one for a moment
+const withAlias = (c) => { const given = aliases.get(mac(c.mac)); return given && Date.now() - given.at < 15e3 ? { ...c, name: given.name } : c; };
+const LONGEST = 64;
 export const mayAct = (env) => !/^(off|0|no|false)$/i.test(env.UNIFI_CONTROL?.trim() ?? '');
 
 // Returns what went wrong, or null. Only for a device that is in the list, so a page cannot ask for more.
-export async function act(tools, { id, action }) {
+export async function act(tools, { id, action, name = '' }) {
   if (!mayAct(tools.env)) return 'Switched off in the settings';
   const device = listed.get(id);
-  if (!device || !['block', 'allow', 'pin', 'unpin'].includes(action)) return 'Unknown device or action';
+  if (!device || !['block', 'allow', 'pin', 'unpin', 'alias'].includes(action)) return 'Unknown device or action';
   try {
-    if (action === 'pin' || action === 'unpin') {
+    if (action !== 'block' && action !== 'allow') {
       const { at, id: known = ids.get(id) } = places.get(id) ?? {};
       if (!/^[\w-]+$/.test(known ?? '')) return 'UniFi does not know this device yet';
+      if (action === 'alias') {
+        const given = name.replace(/[\s\p{C}]+/gu, ' ').trim(); // empty takes the alias away, and then the device's own name shows
+        if (given.length > LONGEST) return 'That name is too long';
+        await ask(tools, `rest/user/${known}`, { name: given }, 'PUT');
+        console.log(`UniFi: alias ${id}`);
+        aliases.set(id, { name: given, at: Date.now() });
+        if (seen.has(id)) seen.get(id).c = withAlias(seen.get(id).c);
+        if (blocked.all.has(id)) blocked.all.set(id, withAlias(blocked.all.get(id)));
+        return null;
+      }
       if (action === 'pin' && !at) return 'Only for devices on Wi-Fi';
       await ask(tools, `rest/user/${known}`, action === 'pin' ? { fixed_ap_enabled: true, fixed_ap_mac: at } : { fixed_ap_enabled: false }, 'PUT');
       console.log(`UniFi: ${action} ${id}`);

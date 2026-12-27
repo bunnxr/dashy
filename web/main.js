@@ -5,7 +5,7 @@ import { widgets } from './widgets/index.js';
 import { patch } from './patch.js';
 import { moves } from './move.js';
 import { point } from './chart.js';
-import { press } from './acts.js';
+import { names, press } from './acts.js';
 import { openWindow, redrawWindow } from './window.js';
 import './skull.js';
 
@@ -21,7 +21,10 @@ let answers = {};
 if (!demo) try { answers = JSON.parse(localStorage.getItem(SAVED)) ?? {}; } catch { /* nothing usable is saved */ }
 const drawn = new Map(); // element -> the text it was drawn with
 const open = new Set();  // lists that are showing everything
-const chosen = {};      // group or page -> which tab
+const CHOSEN = 'dashy:chosen';
+let chosen = {};        // group or page -> which tab. Kept while the page loads itself again
+try { chosen = JSON.parse(sessionStorage.getItem(CHOSEN)) ?? {}; } catch { /* nothing usable is saved */ }
+sessionStorage.removeItem(CHOSEN);
 let page;
 let places = [];        // the widgets on this page: { el, widget }
 const keyOf = (w) => (w.ranged ? `${w.key}@${range}` : w.key);
@@ -39,9 +42,9 @@ function box(widget, id) {
     return html`<section class="widget frame"><div class="head tabs" role="tablist">${widget.widgets.map((w, i) => html`<button role="tab" type="button" data-group="${id}" data-tab="${i}" aria-selected="${i === tab ? 'true' : 'false'}">${nameOf(w)}</button>`)}</div>
       ${widget.widgets.map((w, i) => html`<div class="body" data-id="${id}.${i}" role="tabpanel"${i === tab ? '' : html` hidden`}></div>`)}</section>`;
   }
-  const { href, frameless } = widgets[widget.type];
+  const { href, frameless, aside } = widgets[widget.type];
   const goes = widget.opens; // the whole box leads to a page of its own or opens a window; the name is a real link or button, for the keyboard
-  return html`<section class="widget ${frameless?.(widget) ? 'open' : 'frame'}"${goes && html` data-opens="/${goes}"`}><h2 class="head">${goes === 'window' ? html`<button type="button" data-window aria-haspopup="dialog">${nameOf(widget)}</button>` : goes ? html`<a data-go href="/${goes}">${nameOf(widget)}</a>` : href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${nameOf(widget)}</a>` : nameOf(widget)}</h2>
+  return html`<section class="widget ${frameless?.(widget) ? 'open' : 'frame'}"${goes && html` data-opens="/${goes}"`}>${aside && html`<div class="head beside">`}<h2${aside ? '' : html` class="head"`}>${goes === 'window' ? html`<button type="button" data-window aria-haspopup="dialog">${nameOf(widget)}</button>` : goes ? html`<a data-go href="/${goes}">${nameOf(widget)}</a>` : href ? html`<a href="${href}" target="_blank" rel="noopener noreferrer">${nameOf(widget)}</a>` : nameOf(widget)}</h2>${aside && html`<span class="aside small"></span></div>`}
     <div class="body" data-id="${id}"></div></section>`;
 }
 
@@ -83,7 +86,7 @@ function showColumn(i) {
 }
 
 function draw(el, widget) {
-  const { render } = widgets[widget.type];
+  const { render, aside } = widgets[widget.type];
   const answer = widget.key ? answers[keyOf(widget)] : {};
   let out;
   if (!answer) out = html`<div class="wait" role="img" aria-label="Loading"><i></i><i></i><i></i></div>`;
@@ -100,6 +103,9 @@ function draw(el, widget) {
       out = html`<p class="notice">This widget could not be drawn</p>`;
     }
   }
+  const side = aside && el.parentElement.querySelector('.aside');
+  const said = side && answer?.data ? String(html`${aside(answer.data)}`) : '';
+  if (side && drawn.get(side) !== said) { drawn.set(side, said); const now = side.cloneNode(); now.innerHTML = said; patch(side, now); }
   const text = String(out);
   if (drawn.get(el) === text) return; // nothing changed: leave the page alone
   drawn.set(el, text);
@@ -112,7 +118,11 @@ function draw(el, widget) {
   }
   tick(next);
   const slide = moves(el);
+  const typing = el.contains(document.activeElement) && document.activeElement.matches('[data-draft]') && document.activeElement;
+  const at = typing && [typing.selectionStart, typing.selectionEnd];
   patch(el, next); // only what is different, so bars move smoothly and nothing loses its place
+  const field = typing && el.querySelector('[data-draft]');
+  if (field && field !== document.activeElement) { field.focus({ preventScroll: true }); field.setSelectionRange(...at); } // a device above it came or went
   slide();
 }
 
@@ -124,7 +134,11 @@ function setOpen(ul, button, yes) {
 
 // One open stream brings every widget's data now and again whenever it changes. It is closed while the page is hidden,
 // and then the server stops asking for things only this page wanted.
+// A connection can die without a word: the computer slept, the Wi-Fi changed. The server says something every 10 seconds, so silence means that.
+const QUIET = 25e3;
+const SLOW = 8e3; // for a connection that does not open
 let stream;
+let heard = 0; // when the server last said something
 let failures = 0;
 let again;
 const keys = () => [...new Set(places.map(({ widget }) => keyOf(widget)).filter(Boolean))].join(',');
@@ -133,11 +147,19 @@ function listen() {
   stream?.close();
   clearTimeout(again);
   stream = null;
+  heard = Date.now();
   if (document.hidden || !keys()) return;
   const mine = (stream = new EventSource(`/api/live?keys=${keys()}${demo}`));
-  mine.onopen = () => { failures = 0; $('status').textContent = ''; };
-  mine.addEventListener('edition', ({ data }) => { if (data !== layout.edition) { save(); location.reload(); } });
+  mine.onopen = () => { heard = Date.now(); failures = 0; $('status').textContent = ''; };
+  mine.addEventListener('beat', () => { heard = Date.now(); });
+  mine.addEventListener('edition', ({ data }) => {
+    if (data === layout.edition) return;
+    save();
+    try { sessionStorage.setItem(CHOSEN, JSON.stringify(chosen)); } catch { /* not allowed */ }
+    location.reload();
+  });
   mine.onmessage = ({ data }) => {
+    heard = Date.now();
     const { key, ...answer } = JSON.parse(data);
     if (demo) for (const d of answer.data?.devices ?? []) if (pretend.has(d.id)) pretendTo(d);
     answers[key] = answer;
@@ -147,7 +169,7 @@ function listen() {
   mine.onerror = async () => {
     if (mine !== stream) return;
     mine.close();
-    again = setTimeout(listen, Math.min(30e3, 1000 * 2 ** failures++));
+    again = setTimeout(listen, Math.min(5e3, 1000 * 2 ** failures++));
     const answer = await fetch('/api/live?keys=', { redirect: 'manual' }).catch(() => null);
     answer?.body?.cancel();
     if (mine !== stream) return;
@@ -155,6 +177,14 @@ function listen() {
     $('status').innerHTML = loggedOut ? html`<a href="${location.href}">Logged out. Reload</a>` : 'Offline';
   };
 }
+
+setInterval(() => {
+  if (!stream || document.hidden || Date.now() - heard < (stream.readyState === EventSource.OPEN ? QUIET : SLOW)) return;
+  if (failures++) $('status').textContent = 'Offline'; // the first time it is usually back at once
+  listen();
+}, 1000);
+addEventListener('online', listen);
+addEventListener('pageshow', ({ persisted }) => { if (persisted) listen(); }); // back to a page the browser had put aside
 
 function save() {
   if (!demo) try { localStorage.setItem(SAVED, JSON.stringify(answers)); } catch { /* full or not allowed */ }
@@ -182,19 +212,19 @@ $('refresh').addEventListener('click', refresh);
 
 const pretend = new Map(); // demo: device -> what was done to it
 function pretendTo(d) {
-  const { blocked = d.blocked, pin = d.pin, on } = pretend.get(d.id);
-  Object.assign(d, { blocked, pin }, blocked ? { on: on ?? d.on, wifi: false, signal: null, speed: null } : { on: pin || d.on, wifi: true });
+  const { blocked = d.blocked, pin = d.pin, on, name = d.name } = pretend.get(d.id);
+  Object.assign(d, { blocked, pin, name }, blocked ? { on: on ?? d.on, wifi: false, signal: null, speed: null } : { on: pin || d.on, wifi: true });
 }
 
 // Does something to a container, or to a device on the network. Returns what went wrong, or nothing.
-async function send(box, action) {
-  const device = ['block', 'allow', 'pin', 'unpin'].includes(action);
+async function send(box, action, name) {
+  const device = ['block', 'allow', 'pin', 'unpin', 'alias'].includes(action);
   const [host, id] = [box.slice(0, box.lastIndexOf('/')), box.slice(box.lastIndexOf('/') + 1)];
   if (demo) { // only pretends
     await new Promise((done) => setTimeout(done, 1200));
     if (device) {
       const it = Object.values(answers).flatMap(({ data }) => data?.devices ?? []).find((d) => d.id === box);
-      pretend.set(box, { ...pretend.get(box), ...(action === 'pin' ? { pin: it?.on } : action === 'unpin' ? { pin: null } : { blocked: action === 'block', on: it?.on }) });
+      pretend.set(box, { ...pretend.get(box), ...(action === 'alias' ? { name: name || undefined } : action === 'pin' ? { pin: it?.on } : action === 'unpin' ? { pin: null } : { blocked: action === 'block', on: it?.on }) });
     }
     for (const { data } of Object.values(answers)) for (const d of data?.devices ?? []) if (device && d.id === box) pretendTo(d);
     for (const { data } of Object.values(answers)) for (const h of data?.hosts ?? []) for (const c of h.containers) {
@@ -203,7 +233,7 @@ async function send(box, action) {
     return null;
   }
   try {
-    const answer = await fetch(device ? `/api/network?${new URLSearchParams({ id: box, action })}` : `/api/docker?${new URLSearchParams({ host, id, action })}`, { method: 'POST', headers: { 'X-Dashy': '1' } });
+    const answer = await fetch(device ? `/api/network?${new URLSearchParams({ id: box, action, ...(name !== undefined && { name }) })}` : `/api/docker?${new URLSearchParams({ host, id, action })}`, { method: 'POST', headers: { 'X-Dashy': '1' } });
     if (!answer.ok) return (await answer.text()) || 'That did not work';
     await new Promise((done) => setTimeout(done, 600)); // its new state comes through the stream
     return null;
@@ -219,6 +249,7 @@ function opened(target) {
   return box && !target.closest('a, button') && !String(getSelection()) ? box.querySelector('[data-go], [data-window]') : null;
 }
 
+names(redraw, send);
 document.addEventListener('click', (event) => {
   const { target } = event;
   press(target, redraw, send);

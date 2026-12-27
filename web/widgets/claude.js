@@ -29,7 +29,7 @@ function limits({ windows, days }) {
     const label = name.replace(/^Current /, '').replace(/^./, (c) => c.toUpperCase()).replace(' (all models)', '');
     const right = used >= 100 && live ? html`<span class="bad">Used up</span>` : ahead?.out ? html`<span class="bad">Runs out ${until(ahead.out)}</span>`
       : ahead ? html`<span>Heading for ${Math.round(ahead.end)}%</span>` : passed != null && html`<span>${Math.round(passed * 100)}% of time gone</span>`;
-    const bar = meter(label, over ? 0 : used / 100, html`<span>${over ? 'Started again' : resets ? html`Resets ${until(resets)}` : ''}</span>${right}`, { mark: passed });
+    const bar = meter(label, over ? 0 : used / 100, html`<span>${over ? 'Started again' : resets ? html`Resets ${length > DAY && `${weekday.format(resets)}, `}${until(resets)}` : ''}</span>${right}`, { mark: passed });
     if (label !== 'Week' || !live) return bar;
     const today = days?.at(-1)?.used;
     const left = (resets - now) / DAY;

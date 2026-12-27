@@ -2,11 +2,14 @@
 //   DOCKER_HOSTS=docker=unix:///var/run/docker.sock, nas=http://100.64.0.5:2375
 import http from 'node:http';
 import https from 'node:https';
+import os from 'node:os';
 import { gather, NeedsSetup } from '../fetching.js';
 export const every = 5;
 export const always = 30;
 export const home = true;
 
+const STATS = 15e3;       // how often each running container is asked what it uses. The list itself is one light question
+const usage = new Map();  // container id -> { at, now: { cpu, mem } }
 const before = new Map(); // container id -> its CPU counters last time
 
 export const hostsOf = (text) => text.split(',').map((part) => part.trim()).filter(Boolean).map((part) => {
@@ -15,19 +18,40 @@ export const hostsOf = (text) => text.split(',').map((part) => part.trim()).filt
   return { name, url: url.replace(/^tcp:/, 'http:').replace(/\/+$/, '') };
 });
 
+// Where the ports of a host are reached: the address Dashy itself uses, or this machine's own in Tailscale.
+export function addressOf(url, cards = os.networkInterfaces()) {
+  if (!url.startsWith('unix:')) return new URL(url).hostname;
+  return Object.values(cards).flat().find(({ family, address }) => family === 'IPv4' && /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address))?.address ?? null;
+}
+
 export async function load({ env, local }) {
   if (!env.DOCKER_HOSTS) throw new NeedsSetup('DOCKER_HOSTS');
+  const ids = [];
   const { items, failed } = await gather(hostsOf(env.DOCKER_HOSTS), (h) => h.name, async ({ name, url }) => {
     const ask = (path) => (url.startsWith('unix:') ? local(`http://localhost${path}`, { socketPath: url.slice(7) }) : local(url + path));
     const list = await ask('/containers/json?all=1');
+    ids.push(...list.filter((c) => c.State === 'running').map((c) => c.Id));
     const containers = await Promise.all(list.map(async (c) => ({
       id: c.Id.slice(0, 12), name: c.Names?.[0]?.slice(1) ?? c.Id.slice(0, 12), stoppedHere: stopped.has(c.Id.slice(0, 12)), image: c.Image, state: c.State, status: c.Status,
       ports: portsOf(c.Ports), networks: Object.entries(c.NetworkSettings?.Networks ?? {}).map(([name, n]) => ({ name, ip: n?.IPAddress || null })),
-      ...(c.State === 'running' ? await ask(`/containers/${c.Id}/stats?stream=false&one-shot=true`).then((s) => use(c.Id, s), () => null) : null),
+      ...(c.State === 'running' ? await usageOf(c.Id, ask) : null),
     })));
-    return [{ name, containers }];
+    return [{ name, address: addressOf(url), containers }];
   });
+  if (!failed.length) { // forget what is gone
+    const here = new Set(ids);
+    for (const all of [usage, before]) for (const id of all.keys()) if (!here.has(id)) all.delete(id);
+  }
   return { hosts: items, failed, controls: mayAct(env) };
+}
+
+async function usageOf(id, ask) {
+  const known = usage.get(id);
+  if (known?.now?.cpu != null && Date.now() - known.at < STATS) return known.now;
+  const at = Date.now();
+  const now = await ask(`/containers/${id}/stats?stream=false&one-shot=true`).then((s) => use(id, s), () => null);
+  usage.set(id, { at, now });
+  return now;
 }
 
 // Docker lists a port once for IPv4 and once for IPv6, and a range port by port. Here each is said once: "8080 → 80", "6881–6889/udp".
