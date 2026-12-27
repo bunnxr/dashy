@@ -173,12 +173,17 @@ new_settings() {
   say "New settings were added at the end of settings.env, switched off."
 }
 
-# How to share Docker over Tailscale is put above DOCKER_HOSTS in a file from before that was explained. Only comments are added.
+# How to share Docker over Tailscale is put above DOCKER_HOSTS in a file from before that was explained, or instead of the long
+# way that was there first. Only comments change.
 docker_help() {
-  ! grep -q 'tailscale serve' "$dir/settings.env" && grep -q '^#* *DOCKER_HOSTS=' "$dir/settings.env" || return 0
+  ! grep -q '^#.*tailscale serve.*unix:/var/run/docker.sock' "$dir/settings.env" || return 0
+  grep -q '^#* *DOCKER_HOSTS=' "$dir/settings.env" || return 0
   awk '
     { sub(/\r$/, "") }
     NR == FNR { if (/^# Docker, over Tailscale/) on = 1; else if (/^# *DOCKER_HOSTS=/) on = 0; else if (on) help = help $0 "\n"; next }
+    /^# On each machine with Docker, once\. Its containers stop/ { old = 1 }
+    /^#* *DOCKER_HOSTS=/ || !/^#/ { old = 0 }
+    old { next }
     /^#* *DOCKER_HOSTS=/ && !done { printf "%s", help; done = 1 }
     { print }
   ' "$dir/app.new/settings.example.env" "$dir/settings.env" > "$temp/help.env"

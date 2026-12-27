@@ -4,6 +4,7 @@
 //   always   optional: seconds between asks when nobody looks. Needed for anything that has a graph. Or (env) => seconds or null
 //   record   optional: (data) => { 'name/of/series': number }, kept for the graphs
 //   home     true: it is on the home network, so it is asked again soon after a failure and never stored
+//   outdated optional: (data, env, options) => true when the settings now ask for something else
 //   ranged   true: it depends on the hour/day/week/... chosen at the top of the page
 import * as claude from './claude.js';
 import * as cloudflare from './cloudflare.js';

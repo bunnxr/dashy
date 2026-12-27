@@ -197,15 +197,7 @@ function refresh() {
   fetch(`/api/refresh?keys=${keys()}`, { method: 'POST', headers: { 'X-Dashy': '1' } }).catch(() => {});
 }
 
-let today = new Date().getDate();
-setInterval(() => {
-  if (document.hidden) return;
-  tick();
-  if (new Date().getDate() !== today) { // the calendar
-    today = new Date().getDate();
-    for (const { el, widget } of places) if (!widget.key) draw(el, widget);
-  }
-}, 5000);
+setInterval(() => { if (!document.hidden) tick(); }, 5000);
 document.addEventListener('visibilitychange', () => { tick(); if (document.hidden) save(); listen(); });
 addEventListener('popstate', showPage);
 $('refresh').addEventListener('click', refresh);

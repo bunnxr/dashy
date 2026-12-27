@@ -12,6 +12,7 @@
 //            Names: node/<name>/cpu memory swap in out, guest/<name>/cpu memory, container/<name>/cpu memory, storage/<name>,
 //            claude/session claude/week, cloudflare/<meter>
 
+// Shown until YOUTUBE_CHANNELS in settings.env names others.
 const CHANNELS = ['@LinusTechTips', '@JeffGeerling', '@Fireship', '@Level1Techs', '@TechnoTim', '@LearnLinuxTV'];
 
 const TECH = [
@@ -54,25 +55,6 @@ export default {
     {
       name: 'Feed', icon: 'dynamic_feed', slug: 'feed',
       columns: [
-        {
-          name: 'Links', icon: 'bookmarks', size: 'small',
-          widgets: [
-            { type: 'calendar' },
-            {
-              type: 'bookmarks',
-              groups: [
-                { name: 'Mine', links: [
-                  ['Notes', 'https://note.bunnxr.com'], ['Files', 'https://files.bunnxr.com'],
-                  ['Links', 'https://links.bunnxr.com'], ['Tether', 'https://tether.bunnxr.com'],
-                ] },
-                { name: 'Reddit', links: [
-                  ['r/selfhosted', 'https://www.reddit.com/r/selfhosted/'], ['r/homelab', 'https://www.reddit.com/r/homelab/'],
-                  ['r/Proxmox', 'https://www.reddit.com/r/Proxmox/'], ['r/PleX', 'https://www.reddit.com/r/PleX/'],
-                ] },
-              ],
-            },
-          ],
-        },
         {
           name: 'Videos', icon: 'smart_display', size: 'full',
           widgets: [

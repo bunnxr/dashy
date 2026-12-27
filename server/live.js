@@ -14,9 +14,10 @@ export function createLive({ layout, tools, history }) {
   const running = new Set();
   const watchers = new Map(); // an open page -> the keys it shows
 
-  for (const [key, { at, data }] of history.kept('c:')) if (layout.find(key)) entries.set(key, { at, tried: at, data });
-
   const kindOf = (key) => sources[layout.find(key).widget.type];
+  const isOld = (key, data) => kindOf(key).outdated?.(data, tools.env, layout.find(key).widget);
+  for (const [key, { at, data }] of history.kept('c:')) if (layout.find(key)) entries.set(key, { at, tried: isOld(key, data) ? 0 : at, data });
+
   const everyOf = (key) => { const { every } = kindOf(key); return typeof every === 'function' ? every(layout.find(key).range) : every; };
   const line = (key, entry) => `data: ${JSON.stringify({ key, ...entry, tried: undefined })}\n\n`;
 
@@ -93,9 +94,9 @@ export function createLive({ layout, tools, history }) {
       response.on('close', () => watchers.delete(response));
       look();
     },
-    // The settings changed: what is at home, not connected or broken is asked again now.
+    // The settings changed: what is at home, not connected, broken or made with other settings is asked again now.
     again() {
-      for (const [key, entry] of entries) if (kindOf(key).home || entry.needs || entry.error) entry.tried = 0;
+      for (const [key, entry] of entries) if (kindOf(key).home || entry.needs || entry.error || isOld(key, entry.data)) entry.tried = 0;
       look();
     },
     // Something happened at this kind of source: ask it now.

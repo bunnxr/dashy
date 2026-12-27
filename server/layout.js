@@ -12,7 +12,7 @@ function hash(text) {
 }
 
 export function keyOf(widget) {
-  if (!sources[widget.type]) return null; // drawn by the browser alone (calendar, bookmarks)
+  if (!sources[widget.type]) return null; // drawn by the browser alone (no such widget now)
   const own = Object.entries(widget).filter(([name]) => !LOOKS.has(name));
   return own.length ? `${widget.type}-${hash(JSON.stringify(own))}` : widget.type;
 }
