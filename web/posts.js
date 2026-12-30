@@ -1,7 +1,7 @@
 // A list of posts with points and comments, for Hacker News and Lemmy.
-import { html } from '../html.js';
-import { ago, count } from '../format.js';
-import { list, outside } from '../parts.js';
+import { html } from './html.js';
+import { ago, count } from './format.js';
+import { list, outside } from './parts.js';
 
 const site = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return null; } };
 export const posts = (data, { limit }) => html`${list(data.posts.map((p) => html`${outside(p.url, p.title, 'title')}

@@ -4,7 +4,7 @@ import { sources } from './widgets/index.js';
 import { NeedsSetup } from './fetching.js';
 import { demo } from './demo.js';
 
-const MOVES = ['network', 'plex']; // sample data that is sent again and again, because it moves
+const MOVES = ['network', 'plex', 'frigate']; // sample data that is sent again and again, because it moves
 
 const RETRY = 60; // seconds before asking a failed outside source again. Sources at home are asked again after 10.
 

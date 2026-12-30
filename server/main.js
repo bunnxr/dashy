@@ -20,9 +20,8 @@ import { createLayout } from './layout.js';
 import { createLive } from './live.js';
 import { announce, localName } from './local-name.js';
 import { tools as makeTools } from './fetching.js';
-import { act } from './widgets/docker.js';
-import { act as actOnDevice } from './widgets/network.js';
-import { cover, hear } from './widgets/plex.js';
+import { typesOff, unknown } from './features.js';
+import { loadSources, sources } from './widgets/index.js';
 
 const ROOT = join(import.meta.dirname, '..');
 const DATA = process.env.DASHY_DATA || join(ROOT, 'data');
@@ -37,10 +36,12 @@ function readSettings() {
   for (const [name, value] of Object.entries(now)) if (!(name in process.env)) env[name] = value;
 }
 readSettings();
+if (unknown(env).length) console.log(`FEATURES names something that does not exist: ${unknown(env).join(', ')}`);
+await loadSources(env);
 
 const own = join(DATA, 'config.js');
 const { default: config } = await import(pathToFileURL(existsSync(own) ? own : join(ROOT, 'config.js')));
-const layout = createLayout(config);
+const layout = createLayout(config, env);
 const history = openHistory(join(DATA, 'dashy.db'));
 const tools = makeTools(env, history);
 const live = createLive({ layout, tools, history });
@@ -56,6 +57,11 @@ const files = new Map(readdirSync(join(ROOT, 'web'), { recursive: true, withFile
   .filter((f) => f.isFile() && TYPES[extname(f.name)])
   .map((f) => join(f.parentPath, f.name))
   .map((path) => [path.slice(join(ROOT, 'web').length + 1).replaceAll('\\', '/'), readFileSync(path)]));
+// Only the widgets that are on. web/widgets/index.js lists them, and is made here.
+const off = typesOff(env);
+for (const name of [...files.keys()]) if (off.has(name.match(/^widgets\/(\w+)\.js$/)?.[1])) files.delete(name);
+const drawers = [...files.keys()].flatMap((name) => name.match(/^widgets\/(\w+)\.js$/)?.[1] ?? []).filter((type) => sources[type]);
+files.set('widgets/index.js', Buffer.from(`${drawers.map((type) => `import * as ${type} from './${type}.js';\n`).join('')}export const widgets = { ${drawers.join(', ')} };\n`));
 const version = [...files].reduce((h, [name, body]) => h.update(name).update(body), createHash('sha256')).digest('hex').slice(0, 10);
 const base = `/a/${version}`;
 const values = {
@@ -69,7 +75,7 @@ values.layout = JSON.stringify({ ...drawn, edition }).replace(/</g, '\\u003c');
 const page = readFileSync(join(ROOT, 'web/index.html'), 'utf8').replace(/\{\{(\w+)\}\}/g, (_, name) => values[name]);
 
 const digest = (text) => createHash('sha256').update(text).digest();
-const isHook = (request, pathname) => request.method === 'POST' && env.PLEX_WEBHOOK?.length >= 16 && pathname.startsWith('/plex/')
+const isHook = (request, pathname) => request.method === 'POST' && sources.plex && env.PLEX_WEBHOOK?.length >= 16 && pathname.startsWith('/plex/')
   && timingSafeEqual(digest(pathname.slice(6)), digest(env.PLEX_WEBHOOK));
 
 // Plex sends a form: the message, and sometimes a picture that is not used.
@@ -92,7 +98,7 @@ async function handle(request, response) {
       const message = await readHook(request).catch(() => null);
       if (!message) return answer(400, 'Not from Plex');
       answer(200, 'Thanks');
-      if (await hear(tools, message)) live.soon('plex');
+      if (await sources.plex.hear(tools, message)) live.soon('plex');
       return;
     }
     if (!(await isAllowed(request, env))) return answer(403, 'Not logged in');
@@ -104,7 +110,9 @@ async function handle(request, response) {
     }
     if ((pathname === '/api/docker' || pathname === '/api/network') && request.method === 'POST') {
       if (!request.headers['x-dashy']) return answer(403, 'Not from the page');
-      const failed = await (pathname === '/api/docker' ? act : actOnDevice)(tools, Object.fromEntries(searchParams));
+      const { act } = sources[pathname.slice(5)] ?? {};
+      if (!act) return answer(404, 'Not found');
+      const failed = await act(tools, Object.fromEntries(searchParams));
       live.soon(pathname.slice(5));
       return failed ? answer(409, failed) : answer(204);
     }
@@ -114,8 +122,8 @@ async function handle(request, response) {
       response.write(`event: edition\ndata: ${edition}\n\n`);
       return live.watch(response, (searchParams.get('keys') ?? '').split(','), searchParams.has('demo'));
     }
-    if (pathname === '/api/plex/cover') {
-      const picture = await cover(tools, searchParams.get('id') ?? '');
+    if (pathname === '/api/plex/cover' && sources.plex) {
+      const picture = await sources.plex.cover(tools, searchParams.get('id') ?? '');
       return picture ? answer(200, picture.body, { 'Content-Type': picture.type, 'Cache-Control': 'private, max-age=86400' }) : answer(404, 'No picture');
     }
     if (pathname.startsWith('/api/')) return answer(404, 'Not found');
@@ -148,7 +156,7 @@ if (name) {
 }
 
 // Saving settings.env or config.js is enough. Most settings work at once; the rest needs a new start, which systemd gives.
-const place = () => `${env.HOST} ${env.PORT} ${env.LOCAL_NAME}`;
+const place = () => `${env.HOST} ${env.PORT} ${env.LOCAL_NAME} ${env.FEATURES}`;
 function startAgain(why) {
   if (!process.env.INVOCATION_ID) return console.log(`${why}: start Dashy again to use it`); // not started by systemd
   console.log(`${why}: starting again`);
@@ -163,12 +171,12 @@ onSave(settings, (there) => {
   if (!there) return; // an editor may be in the middle of saving
   const old = place();
   readSettings();
-  if (place() !== old) return startAgain('Another port, address or name');
+  if (place() !== old) return startAgain('Another port, address, name or choice of features');
   console.log('New settings are in use');
   live.again();
 });
 onSave(own, async (there) => {
-  if (there) createLayout((await import(`${pathToFileURL(own)}?${Date.now()}`)).default); // only to see whether it works
+  if (there) createLayout((await import(`${pathToFileURL(own)}?${Date.now()}`)).default, env); // only to see whether it works
   startAgain('Another config.js');
 });
 

@@ -1,0 +1,15 @@
+# What can be chosen in the installer (install.sh shows this list) and in FEATURES in settings.env. The Feed page is always there.
+# A line that starts with "=" is a heading. The rest is one feature each:
+#   word in FEATURES | name | what it is | its boxes (server/widgets/ and web/widgets/) | files only it uses | settings that show it is in use
+=This machine:
+server|Server|CPU, memory, swap and disks|server|server/machine.js|
+proxmox|Proxmox|its guests and storage, in the Server box|||PROXMOX_TOKEN
+docker|Docker|containers, with start, stop and restart|docker||DOCKER_HOSTS
+=Network:
+unifi|UniFi|devices on the Wi-Fi, their speed, block and pin|network||UNIFI_API_KEY
+tailscale|Tailscale|your machines on Tailscale|tailscale||
+frigate|Frigate|what the cameras see now|frigate||FRIGATE_URL
+=Accounts:
+plex|Plex|who is watching what|plex|server/tautulli.js server/plex-check.js|[A-Za-z0-9_]*_PLEX_API,TAUTULLI_URL
+claude|Claude|how much of the limits is used, downloads Claude Code|claude||CLAUDE_USAGE
+cloudflare|Cloudflare|how much of the free plan is used|cloudflare||CLOUDFLARE_API_TOKEN

@@ -178,6 +178,8 @@ h3 { color: var(--on); font-weight: 500; }
 .people img, .cover { flex: none; width: 40px; height: 60px; border-radius: 6px; object-fit: cover; background: var(--highest); }
 .cover { display: grid; place-items: center; color: var(--on-variant); }
 .people li:has([data-window]) { cursor: pointer; -webkit-tap-highlight-color: transparent; } .people button { display: block; max-width: 100%; text-align: left; }
+.sights { display: flex; flex-direction: column; gap: 10px; } .sights li { display: flex; align-items: center; gap: 10px; } .sights svg { flex: none; fill: var(--on); } .sights .strong { flex: 0 1 auto; } .sights time { margin-left: auto; white-space: nowrap; }
+.sights.past svg { fill: var(--quiet); } .sights.past .strong { color: var(--quiet); }
 /* The small window with more about one thing (window.js). */
 #window { width: min(420px, 100vw - 32px); max-height: calc(100dvh - 32px); margin: auto; padding: 20px; overflow: auto; color: var(--on-variant); background: var(--card); border: 1px solid var(--line); border-radius: 20px; }
 #window:focus { outline: none; } #window::backdrop { background: #0009; }

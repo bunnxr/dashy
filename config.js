@@ -6,6 +6,7 @@
 //   widget   type (a file in web/widgets/), title, limit (rows before "Show more"), and its own options.
 //            opens: 'slug' makes the whole box a link to that page, and opens: 'window' (claude) opens a small window; view picks a part of cloudflare (main, limits, workers)
 //            and server (main, storage, guests)
+//            needs: a feature this widget is only shown with. Widgets of a feature that is off (features.txt) are left out anyway
 //   inside   'slug' of another page: this page is not in the menu, and has an arrow back to that one
 //   group    several widgets in one box with tabs: { type: 'group', widgets: [...] }
 //   graph    { type: 'graph', title, series: ['node/*/cpu'], unit: 'percent', 'bytes', 'rate' or 'number' }. The * is any name.
@@ -31,7 +32,7 @@ export default {
     {
       name: 'Home', icon: 'home', slug: '',
       columns: [
-        { name: 'Server', icon: 'memory', size: 'full', widgets: [{ type: 'server', view: 'main', opens: 'server' }, { type: 'plex' }] },
+        { name: 'Server', icon: 'memory', size: 'full', widgets: [{ type: 'server', view: 'main', opens: 'server' }, { type: 'frigate' }, { type: 'plex' }] },
         { name: 'Network', icon: 'lan', size: 'full', widgets: [{ type: 'group', widgets: [{ type: 'network' }, { type: 'tailscale' }] }, { type: 'docker', limit: 12 }] },
         { name: 'Usage', icon: 'data_usage', size: 'full', widgets: [{ type: 'claude', opens: 'window' }, { type: 'cloudflare', view: 'main', opens: 'cloudflare' }] },
       ],
@@ -49,7 +50,7 @@ export default {
       columns: [
         { name: 'Machine', size: 'full', widgets: [{ type: 'server', view: 'main', title: 'Machine' }] },
         { name: 'Storage', size: 'full', widgets: [{ type: 'server', view: 'storage', title: 'Storage' }] },
-        { name: 'Guests', size: 'full', widgets: [{ type: 'server', view: 'guests', title: 'Guests', limit: 20 }] },
+        { name: 'Guests', size: 'full', widgets: [{ type: 'server', needs: 'proxmox', view: 'guests', title: 'Guests', limit: 20 }] },
       ],
     },
     {

@@ -10,6 +10,7 @@
 # missing, and on Proxmox a user that can only look and /etc/claude-code, which keeps Claude from doing anything on that machine.
 # Nothing is upgraded.
 #
+# In a terminal it first asks which features to install (features.txt) and remembers that as FEATURES in settings.env.
 # Every step looks at what is there and adds only what is missing, so an update also brings what is new in this script. Keep it so.
 set -eu
 
@@ -158,6 +159,143 @@ lock_claude() {
   as_root chmod 644 "$rules/managed-settings.json" "$rules/managed-settings.d/50-dashy.json"
 }
 
+# --- Choosing the features ---
+# The list is features.txt, from the version that was just downloaded. $features gets the chosen words, such as "server docker".
+feature() { awk -F'|' -v id="$1" -v n="$2" '{ sub(/\r$/, "") } $1 == id { print $n }' "$dir/app.new/features.txt"; }
+is_on() { case " $features " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+turn_on() { is_on "$1" || features="$features $1"; if [ "$1" = proxmox ]; then turn_on server; fi; } # it is shown in the Server box
+turn_off() {
+  left=
+  for id in $features; do [ "$id" = "$1" ] || left="$left $id"; done
+  features=$left
+  if [ "$1" = server ]; then turn_off proxmox; fi
+}
+
+# The first time the list opens, what this machine has or what already has its settings is chosen.
+in_use() {
+  case $1 in
+    server) return 0 ;;
+    proxmox) if [ -d /etc/pve ]; then return 0; fi ;;
+    tailscale) command -v tailscale >/dev/null; return ;;
+  esac
+  names=$(feature "$1" 6 | tr ',' '|')
+  [ -n "$names" ] && [ -f "$dir/settings.env" ] && grep -qiE "^($names)=." "$dir/settings.env"
+}
+
+choose_features() {
+  every=$(sed -n 's/^\([a-z][a-z]*\)|.*/\1/p' "$dir/app.new/features.txt" | tr '\n' ' ')
+  before=; features=; asked=
+  if [ -f "$dir/settings.env" ]; then before=$(setting FEATURES | sed 's/#.*//' | tr 'A-Z' 'a-z' | tr -cs 'a-z' ' '); fi
+  for id in $every; do
+    if [ -n "$before" ]; then case " $before " in *" $id "*) turn_on "$id" ;; esac
+    elif in_use "$id"; then turn_on "$id"; fi
+  done
+  if (: </dev/tty) 2>/dev/null; then show_list; asked=1
+  elif [ -z "$before" ]; then features=$every; fi # nobody to ask, and nothing was chosen before
+}
+
+# A full screen with the list, like a text file in which "#" switches a line off. It has the terminal to itself and gives it back.
+show_list() {
+  exec 3<>/dev/tty
+  terminal=$(stty -g <&3)
+  trap 'close_list; rm -rf "$temp"' EXIT
+  trap 'exit 130' HUP INT TERM
+  stty -icanon -echo -isig -ixon -icrnl min 1 time 0 <&3
+  printf '\033[?1049h\033[?25l' >&3
+  total=$(printf '%s\n' "$every" | wc -w)
+  at=1; answer=
+  while [ -z "$answer" ]; do
+    draw_list
+    keys=$(read_keys)
+    case $keys in *1b|*1b5b|*1b4f) stty min 0 time 1 <&3; keys=$keys$(read_keys); stty min 1 time 0 <&3 ;; esac # a slow line can cut an arrow key in two
+    [ -n "$keys" ] || answer=cancel # the terminal is gone
+    while [ -n "$keys" ] && [ -z "$answer" ]; do
+      here=$(printf '%s\n' "$every" | awk -v at="$at" '{ print $at }')
+      size=2
+      case $keys in
+        1b5b41*|1b4f41*) size=6; if [ "$at" -gt 1 ]; then at=$((at - 1)); fi ;;
+        1b5b42*|1b4f42*) size=6; if [ "$at" -lt "$total" ]; then at=$((at + 1)); fi ;;
+        1b5b48*|1b4f48*) size=6; at=1 ;;
+        1b5b46*|1b4f46*) size=6; at=$total ;;
+        1b5b317e*) size=8; at=1 ;;
+        1b5b347e*) size=8; at=$total ;;
+        1b5b*|1b4f*) size=all ;; # some other key
+        1b*|03*|11*|18*) answer=cancel ;;
+        0d*|0a*|13*) answer=save ;;
+        20*) if is_on "$here"; then turn_off "$here"; else turn_on "$here"; fi ;;
+        23*) turn_off "$here" ;;
+        61*|41*) if [ "$(printf '%s\n' "$features" | wc -w)" -eq "$total" ]; then features=; else for id in $every; do turn_on "$id"; done; fi ;;
+      esac
+      case $size in all) keys= ;; *) keys=$(printf '%s' "$keys" | cut -c$((size + 1))-) ;; esac
+    done
+  done
+  close_list
+  trap - HUP INT TERM
+  if [ "$answer" = cancel ]; then
+    as_user rm -rf "$dir/app.new"
+    rmdir "$dir" 2>/dev/null || true # only when it is empty: nothing was installed here before
+    say "Cancelled. Nothing was changed."
+    exit 0
+  fi
+}
+read_keys() { dd bs=1024 count=1 <&3 2>/dev/null | od -An -v -tx1 | tr -d ' \n'; }
+close_list() {
+  [ -n "${terminal:-}" ] || return 0
+  printf '\033[0m\033[?25h\033[?1049l' >&3
+  stty "$terminal" <&3
+  terminal=
+}
+
+# The colours are red;green;blue.
+draw_list() {
+  window=$(stty size <&3 2>/dev/null) || window=
+  awk -F'|' -v on=" $features " -v at="$at" -v window="$window" '
+    function out(text, colour) { if (length(text) > wide) text = substr(text, 1, wide); wide -= length(text); return "\033[38;2;" colour "m" text }
+    BEGIN {
+      plain = "205;214;244"; quiet = "127;132;156"; heading = "117;111;168"; info = "137;180;250"; chosen = "166;227;161"
+      split(window, size, " "); high = size[1] > 0 ? size[1] : 24; width = (size[2] > 0 ? size[2] : 80) - 1
+      line[++n] = "Please choose what Dashy shows. Lines starting"
+      line[++n] = "with \"#\" will be ignored. The Feed page is always there."
+    }
+    { sub(/\r$/, "") }
+    /^=/ { line[++n] = ""; line[++n] = substr($0, 2) }
+    /^[a-z]/ { line[++n] = $3; name[n] = $2; if (index(on, " " $1 " ")) { ticked[n] = 1; count++ } if (++f == at) row = n }
+    END {
+      room = high - 2; if (room < 1) room = 1
+      top = row - int(room / 2); if (top > n - room + 1) top = n - room + 1; if (top < 1) top = 1
+      page = "\033[H"
+      for (i = top; i < top + room; i++) {
+        wide = width
+        if (i == row) page = page "\033[48;2;49;50;68m"
+        if (i in name) page = page out(sprintf("%-26s", (i in ticked ? "" : "# ") name[i]), i in ticked ? chosen : plain) out("# " line[i], quiet)
+        else if (i <= n) page = page out("# " line[i], line[i] ~ /:$/ ? heading : quiet)
+        page = page "\033[K\033[0m\r\n"
+      }
+      wide = width
+      printf "%s\033[K\r\n%s\033[0m\033[K", page, out(count + 0 " chosen   Space: uncomment   A: all   Enter: save   Esc: cancel", info)
+    }
+  ' "$dir/app.new/features.txt" >&3
+}
+
+# Only the line FEATURES changes: settings and keys of what is off stay.
+save_features() {
+  [ -n "$asked" ] || return 0
+  words=
+  for id in $every; do if is_on "$id"; then words=${words:+$words,}$id; fi; done
+  words=${words:-none}
+  if grep -q '^FEATURES=' "$dir/settings.env"; then as_user sed -i "s|^FEATURES=.*|FEATURES=$words|" "$dir/settings.env"
+  else set_setting FEATURES "$words"; fi
+}
+
+# The files of what was not chosen are not installed.
+leave_out() {
+  for id in $every; do
+    if is_on "$id"; then continue; fi
+    for type in $(feature "$id" 4); do as_user rm -f "$dir/app.new/server/widgets/$type.js" "$dir/app.new/web/widgets/$type.js"; done
+    for file in $(feature "$id" 5); do as_user rm -f "$dir/app.new/$file"; done
+  done
+}
+
 # Settings that this version knows and the owner's file does not mention yet are added at its end, switched off.
 new_settings() {
   awk '
@@ -276,23 +414,28 @@ install() {
   as_user mkdir -p "$dir"; as_user chmod 700 "$dir"
   temp=$(as_user mktemp -d); trap 'rm -rf "$temp"' EXIT
   get_packages
-  get_node
 
   [ -n "$updating" ] || say "Getting Dashy..."
   as_user rm -rf "$dir/app.new"; as_user mkdir "$dir/app.new"
   as_user curl -fsSL "${DASHY_URL:-https://codeload.github.com/bunnxr/dashy/tar.gz/refs/heads/main}" -o "$temp/app.tar.gz" || die "Could not download Dashy."
   as_user tar -xzf "$temp/app.tar.gz" -C "$dir/app.new" --strip-components=1 --no-same-owner
   [ -f "$dir/app.new/server/main.js" ] || die "That download is not Dashy."
+  choose_features
+  get_node
 
   [ -f "$dir/settings.env" ] || as_user cp "$dir/app.new/settings.example.env" "$dir/settings.env"
   as_user chmod 600 "$dir/settings.env"
   new_settings
   docker_help
-  connect_proxmox
-  lock_claude
-  get_claude
-  move_login
-  if [ -n "$claude" ]; then set_setting CLAUDE_USAGE 1; fi
+  save_features
+  leave_out
+  if is_on proxmox; then connect_proxmox; fi
+  if is_on claude; then
+    lock_claude
+    get_claude
+    move_login
+    if [ -n "$claude" ]; then set_setting CLAUDE_USAGE 1; fi
+  fi
   make_service
 
   as_user rm -rf "$dir/app.old"
@@ -320,7 +463,11 @@ install() {
   say "Settings:  nano $dir/settings.env   (used as soon as you save it)"
   if [ -n "$(setting PLEX_WEBHOOK)" ]; then say "Plex:      webhook https://<your tunnel address>/plex/$(setting PLEX_WEBHOOK)"; fi
   say "Log:       journalctl -u dashy -f"
-  login_claude
+  if is_on claude; then login_claude
+  elif [ -e "$dir/claude/.local" ]; then
+    as_user rm -rf "$dir/claude/.local"
+    say "Claude:    Claude Code was removed, as you did not choose it. Its login stays, for when you do."
+  fi
 }
 
 uninstall() {

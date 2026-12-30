@@ -1,5 +1,6 @@
 // The computer Dashy runs on, read from Linux itself (server/machine.js), so it is complete on any Linux. Proxmox only adds what Linux
 // cannot tell: guests, its own storage, other nodes and the time before Dashy. Only reads.
+import { isOn } from '../features.js';
 import { createMachine } from '../machine.js';
 export const every = 2;
 export const always = 10;
@@ -16,7 +17,7 @@ export async function load(tools) {
   if (process.platform === 'linux' || env.TEST_ROOT) machine ??= createMachine(env.TEST_ROOT);
   const own = await machine?.read();
   const day = () => (Date.now() - line.at < 30e3 ? line.points : (line = { at: Date.now(), points: graph(['node/*/cpu'], 'day') }).points); // one point is 5 minutes
-  if (own && !env.PROXMOX_URL) return { nodes: [own], guests: [], storage: await machine.disks(), day: day() };
+  if (own && (!env.PROXMOX_URL || !isOn(env, 'proxmox'))) return { nodes: [own], guests: [], storage: await machine.disks(), day: day() };
 
   need('PROXMOX_URL', 'PROXMOX_TOKEN');
   const ask = asker(tools);
